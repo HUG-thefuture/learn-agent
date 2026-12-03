@@ -1310,6 +1310,129 @@ class TestWebPracticeHistory(unittest.TestCase):
         self.assertIn("by-topic", html)
 
 
+class TestPracticeDraft(unittest.TestCase):
+    """练习作答草稿：关掉页面后回来还能接着做（用户明确要求的功能）。
+
+    只存代码/通过状态/进度，不存题目本身——题目会随重新生成变化，
+    用户敲的代码才是怕丢的东西。
+    """
+
+    LANG = "python"
+    TOPIC = "__draft_test_topic__"
+
+    @classmethod
+    def setUpClass(cls):
+        from webapp.app import app
+        cls.c = app.test_client()
+
+    def tearDown(self):
+        self.c.delete("/api/practice/draft",
+                      query_string={"lang": self.LANG, "topic": self.TOPIC})
+
+    def _save(self, items, cursor=0, total=2):
+        return self.c.post("/api/practice/draft", json={
+            "lang": self.LANG, "topic": self.TOPIC,
+            "items": items, "cursor": cursor, "total": total,
+        })
+
+    def test_empty_draft_returns_empty_flag(self):
+        """没做过时返回空结构，而不是 404 —— 前端不必写分支处理。"""
+        self.tearDown()
+        r = self.c.get("/api/practice/draft",
+                       query_string={"lang": self.LANG, "topic": self.TOPIC})
+        self.assertEqual(r.status_code, 200)
+        d = r.get_json()
+        self.assertTrue(d.get("empty"))
+        self.assertEqual(d.get("items"), {})
+
+    def test_save_and_reload_code(self):
+        """保存的代码要能原样读回（这是"继续上次练习"的核心）。"""
+        code = 'print("我写到一半的答案")\nfor i in range(3):\n    pass'
+        r = self._save({"0": {"code": code, "passed": False, "tries": 1}})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.get_json().get("ok"))
+
+        d = self.c.get("/api/practice/draft",
+                       query_string={"lang": self.LANG, "topic": self.TOPIC}).get_json()
+        self.assertFalse(d.get("empty"))
+        self.assertEqual(d["items"]["0"]["code"], code)
+        self.assertFalse(d["items"]["0"]["passed"])
+
+    def test_passed_state_persists(self):
+        """通过状态要落盘，下次打开列表能看到「做了几题」。"""
+        self._save({"0": {"code": "print(1)", "passed": True, "tries": 2},
+                    "1": {"code": "print(2)", "passed": False, "tries": 1}})
+        d = self.c.get("/api/practice/draft",
+                       query_string={"lang": self.LANG, "topic": self.TOPIC}).get_json()
+        passed = [k for k, v in d["items"].items() if v["passed"]]
+        self.assertEqual(passed, ["0"])
+
+    def test_same_topic_shares_draft_across_regeneration(self):
+        """同一课重新生成练习后，作答进度不能丢（按 语言+主题 定位，不是按文件名）。"""
+        self._save({"0": {"code": "旧代码", "passed": True, "tries": 3}})
+        # 再存一次（模拟重新生成后又做了一遍）
+        self._save({"0": {"code": "旧代码", "passed": True, "tries": 4}})
+        d = self.c.get("/api/practice/draft",
+                       query_string={"lang": self.LANG, "topic": self.TOPIC}).get_json()
+        self.assertEqual(d["items"]["0"]["tries"], 4)
+        self.assertTrue(d["items"]["0"]["passed"])
+
+    def test_rejects_missing_params(self):
+        """lang/topic 必填，不能默认往某个固定文件写。"""
+        self.assertEqual(self.c.post("/api/practice/draft",
+                                     json={"topic": "x", "items": {}}).status_code, 400)
+        self.assertEqual(self.c.post("/api/practice/draft",
+                                     json={"lang": "python", "items": {}}).status_code, 400)
+
+    def test_rejects_non_object_items(self):
+        """items 必须是对象，挡住任意 JSON 结构塞进来。"""
+        r = self.c.post("/api/practice/draft", json={
+            "lang": self.LANG, "topic": self.TOPIC, "items": [1, 2, 3]})
+        self.assertEqual(r.status_code, 400)
+
+    def test_clear_removes_draft(self):
+        """「重新开始」要能清掉草稿。"""
+        self._save({"0": {"code": "x", "passed": True, "tries": 1}})
+        self.c.delete("/api/practice/draft",
+                      query_string={"lang": self.LANG, "topic": self.TOPIC})
+        d = self.c.get("/api/practice/draft",
+                       query_string={"lang": self.LANG, "topic": self.TOPIC}).get_json()
+        self.assertTrue(d.get("empty"))
+
+    def test_draft_path_does_not_escape_dir(self):
+        """主题里塞路径穿越也必须落在草稿目录内。"""
+        from webapp.app import _draft_path, _draft_dir
+        for evil in ("../../etc/passwd", "..\\..\\win.ini", "/absolute/path"):
+            pth = _draft_path(self.LANG, evil)
+            self.assertIsNotNone(pth, f"{evil} 应仍能算出目录内路径")
+            self.assertTrue(
+                str(pth).startswith(str(_draft_dir().resolve())),
+                f"{evil} 逃出了草稿目录: {pth}")
+
+    def test_practice_list_reports_progress(self):
+        """历史练习列表要带上该主题的完成进度，供 UI 显示「继续做题」。"""
+        self._save({"0": {"code": "x", "passed": True, "tries": 1}})
+        # 造一套与该 topic 关联的练习文件，确认列表能读到进度
+        from core.config import data_dir
+        import json as _json
+        pd = data_dir() / "practice"
+        pd.mkdir(parents=True, exist_ok=True)
+        fake = pd / f"{self.LANG}_zz_draft_probe_29990101_0000.json"
+        fake.write_text(_json.dumps({
+            "lang": self.LANG, "topic": self.TOPIC,
+            "items": [{"title": "t1", "task": "", "starter": "", "expects": []}],
+            "weak_used": False,
+        }, ensure_ascii=False), encoding="utf-8")
+        try:
+            d = self.c.get("/api/practices", query_string={"lang": self.LANG}).get_json()
+            hit = [i for i in d["items"] if i["topic"] == self.TOPIC]
+            self.assertTrue(hit, "列表里找不到刚造的练习")
+            self.assertEqual(hit[0].get("done"), 1, "列表未带出作答进度")
+            self.assertIn("draft_updated", hit[0])
+        finally:
+            fake.unlink(missing_ok=True)
+
+
 class TestWebExplainAndCourses(unittest.TestCase):
     """Web 端讲解目录 / 课程目录（回归：讲解被当纯文本显示、无目录可跳转）。"""
 

@@ -166,6 +166,67 @@ function hydrateTutorials(jobs) {
 // ====== 强化学习闭环：练习判题 + 智能复习卡渲染 ======
 var _pracResults = {};
 
+// ---- 作答草稿：让「上次没做完的练习」下次接着做 ----
+// 只存代码/通过状态/做到第几题。题目本身不存——它会随重新生成变化，
+// 而用户敲进去的代码才是真正怕丢的东西。
+var _draftTimers = {};
+
+function draftUrl(lang, topic) {
+  return "/api/practice/draft?lang=" + encodeURIComponent(lang || "") +
+         "&topic=" + encodeURIComponent(topic || "");
+}
+
+async function loadDraft(lang, topic) {
+  if (!lang || !topic) return null;
+  try {
+    var r = await fetch(draftUrl(lang, topic));
+    var d = await r.json();
+    return d && !d.empty ? d : null;
+  } catch (e) { return null; }
+}
+
+// 防抖保存：停止输入约 1.2 秒后再发，避免每敲一个字都打后端
+function scheduleDraftSave(state, delay) {
+  if (!state || !state.lang || !state.topic) return;
+  var key = state.lang + "||" + state.topic;
+  if (_draftTimers[key]) clearTimeout(_draftTimers[key]);
+  _draftTimers[key] = setTimeout(function () {
+    saveDraft(state);
+  }, delay === undefined ? 1200 : delay);
+}
+
+async function saveDraft(state) {
+  if (!state || !state.lang || !state.topic) return;
+  var items = {};
+  var total = state.total || 0;
+  for (var i = 0; i < total; i++) {
+    var ta = document.getElementById(state.taPrefix + i);
+    var rec = state.items[i] || {};
+    // 编辑框还在就读当前值，已被移出 DOM 就用上次记住的
+    var code = ta ? ta.value : (rec.code || "");
+    if (!ta && !rec.code && !rec.passed) continue;
+    items[String(i)] = {
+      code: code,
+      passed: !!rec.passed,
+      tries: rec.tries || 0
+    };
+  }
+  try {
+    await fetch("/api/practice/draft", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lang: state.lang, topic: state.topic, items: items,
+        cursor: state.cursor || 0, total: total
+      })
+    });
+    state.savedAt = Date.now();
+    var tip = document.getElementById("prac-draft-" + state.jobId);
+    if (tip) {
+      tip.textContent = "· 已自动保存 " + new Date().toLocaleTimeString().slice(0, 5);
+    }
+  } catch (e) { /* 保存失败不打断做题 */ }
+}
+
 function hydratePractices(jobs) {
   var byId = {};
   (jobs || []).forEach(function (j) { byId[j.id] = j; });
@@ -197,20 +258,109 @@ function hydratePractices(jobs) {
 
 function buildPracticeSet(el, job, set) {
   var lang = set.lang || "python";
+  var topic = set.topic || "";
+  var state = {
+    jobId: job.id, lang: lang, topic: topic, total: set.items.length,
+    passed: {}, items: {}, cursor: 0,
+    taPrefix: "prac-" + job.id + "-"
+  };
+  _pracResults[job.id] = state;
+
   var head = document.createElement("p");
   head.className = "stat";
-  head.textContent = "🎯 练习集：" + (set.topic || "") + " · 共 " + set.items.length + " 题（改代码后点▶运行判题，错题自动记入薄弱点）";
+  head.textContent = "🎯 练习集：" + topic + " · 共 " + set.items.length +
+    " 题（改代码后点▶运行判题，错题自动记入薄弱点）";
   el.appendChild(head);
-  _pracResults[job.id] = { lang: lang, topic: set.topic || "", total: set.items.length, passed: {} };
+
+  // 草稿状态条：告诉用户有没有上次的进度
+  var draftTip = document.createElement("p");
+  draftTip.className = "stat";
+  draftTip.id = "prac-draft-" + job.id;
+  draftTip.style.cssText = "color:#7d8aa3;font-size:12px;margin:2px 0 8px;";
+  draftTip.textContent = "正在读取上次进度…";
+  el.appendChild(draftTip);
+
+  // 先把题目渲染出来（不阻塞），草稿到了再回填代码
   for (var i = 0; i < set.items.length; i++) {
-    el.appendChild(buildPracticeItem(job.id, i, set.items[i]));
+    el.appendChild(buildPracticeItem(job.id, i, set.items[i], lang, topic));
   }
   var banner = document.createElement("div");
   banner.id = "prac-banner-" + job.id;
   el.appendChild(banner);
+
+  restoreDraft(state, set).then(function () {
+    var done = 0, tries = 0, edited = 0;
+    for (var k in state.items) {
+      if (state.items[k].passed) done++;
+      tries += state.items[k].tries || 0;
+      if ((state.items[k].code || "").trim()) edited++;
+    }
+    // 只要有任何作答痕迹（判过题 或 写过代码）就算"上次有进度"。
+    // 之前只认 passed/tries，会让"写了一半就关掉"的用户回来时
+    // 看到"代码会自动保存"这种首次提示，误以为进度丢了。
+    if (done === 0 && tries === 0 && edited === 0) {
+      draftTip.textContent = "提示：代码会自动保存，下次打开这一课能接着做。";
+      return;
+    }
+    var when = state.updatedText ? "（" + state.updatedText + "）" : "";
+    var progress = done > 0
+      ? "做完 <b>" + done + "/" + state.total + "</b> 题"
+      : "已填 <b>" + edited + "</b> 题代码，还没判题";
+    draftTip.innerHTML = "↩ 已恢复上次进度" + when + "：" + progress +
+      (done < state.total ? "，点下面▶继续" : "，已全部完成 🎉");
+    // 有未完成的题就滚到第一道未完成的
+    if (done < state.total) {
+      var firstUndone = -1;
+      for (var i2 = 0; i2 < state.total; i2++) {
+        if (!(state.items[i2] && state.items[i2].passed)) { firstUndone = i2; break; }
+      }
+      if (firstUndone > 0) {
+        var target = document.getElementById(state.taPrefix + firstUndone);
+        if (target) {
+          target.style.outline = "2px solid #5b9dff";
+          target.style.outlineOffset = "2px";
+          setTimeout(function () {
+            target.style.outline = "";
+            target.scrollIntoView({ behavior: "smooth", block: "center" });
+          }, 900);
+        }
+      }
+    }
+  });
 }
 
-function buildPracticeItem(jobId, idx, it) {
+async function restoreDraft(state, set) {
+  var d = await loadDraft(state.lang, state.topic);
+  if (!d) return;
+  state.updatedText = d.updated_text || "";
+  state.cursor = d.cursor || 0;
+  var its = d.items || {};
+  for (var key in its) {
+    var idx = parseInt(key, 10);
+    if (isNaN(idx) || idx < 0 || idx >= state.total) continue;
+    var rec = its[key] || {};
+    state.items[idx] = {
+      code: rec.code || "", passed: !!rec.passed, tries: rec.tries || 0
+    };
+    var ta = document.getElementById(state.taPrefix + idx);
+    // 只回填「和 starter 不同」的代码，避免把用户没动过的模板也当成草稿
+    if (ta && rec.code) ta.value = rec.code;
+    if (state.items[idx].passed) {
+      var st = document.getElementById(state.taPrefix + idx + "-st");
+      if (st) st.innerHTML = "<span class=\"st-done\">✓ 上次已通过</span>";
+    }
+  }
+  state.passed = {};
+  for (var k in state.items) if (state.items[k].passed) state.passed[k] = true;
+  var ok = 0;
+  for (var p in state.passed) if (state.passed[p]) ok++;
+  var banner = document.getElementById("prac-banner-" + state.jobId);
+  if (banner && ok === state.total && state.total > 0) {
+    banner.innerHTML = "<p class=\"stat\">🎉 本组全部通过！可以学下一课，或点🧠智能复习巩固记忆。</p>";
+  }
+}
+
+function buildPracticeItem(jobId, idx, it, lang, topic) {
   var box = document.createElement("div");
   box.className = "lab";
   var h = document.createElement("b");
@@ -249,6 +399,14 @@ function buildPracticeItem(jobId, idx, it) {
   out.className = "result";
   out.style.display = "none";
   box.appendChild(out);
+  // 停止输入 1.2 秒后自动保存，用户不用管
+  ta.addEventListener("input", function () {
+    var st = _pracResults[jobId];
+    if (!st) return;
+    if (!st.items[idx]) st.items[idx] = { code: "", passed: false, tries: 0 };
+    st.items[idx].code = ta.value;
+    scheduleDraftSave(st);
+  });
   return box;
 }
 
@@ -268,6 +426,11 @@ async function judgePracticeItem(jobId, idx, it, taId) {
     var r = await resp.json();
     out.textContent = (r.output || r.error || "") || "(无输出)";
     out.style.display = "";
+    // 记到作答状态里：通过与否、尝试次数、当前代码
+    if (!state.items[idx]) state.items[idx] = { code: "", passed: false, tries: 0 };
+    state.items[idx].tries = (state.items[idx].tries || 0) + 1;
+    state.items[idx].code = ta.value;
+    state.items[idx].passed = !!r.ok;
     if (r.ok) {
       st.innerHTML = "<span class=\"st-done\">✓ 通过</span>";
       _pracResults[jobId].passed[idx] = true;
@@ -275,6 +438,8 @@ async function judgePracticeItem(jobId, idx, it, taId) {
       st.innerHTML = "<span class=\"bad\">✗ 未通过，已记入薄弱点</span>";
       _pracResults[jobId].passed[idx] = false;
     }
+    // 立刻落盘，不等防抖——判题结果是用户最想保住的进度
+    saveDraft(state);
     fetch("/api/practice/record", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ lang: state.lang, topic: state.topic,
@@ -285,6 +450,11 @@ async function judgePracticeItem(jobId, idx, it, taId) {
     var banner = document.getElementById("prac-banner-" + jobId);
     if (banner && ok === all) {
       banner.innerHTML = "<p class=\"stat\">🎉 本组全部通过！可以学下一课，或点🧠智能复习巩固记忆。</p>";
+      var tip = document.getElementById("prac-draft-" + jobId);
+      if (tip) tip.textContent = "· 进度已保存（" + all + "/" + all + " 全部完成）";
+    } else {
+      var tip2 = document.getElementById("prac-draft-" + jobId);
+      if (tip2) tip2.textContent = "· 进度已保存（" + ok + "/" + all + "），下次可接着做";
     }
   } catch (err) {
     out.textContent = "判题请求失败: " + err;

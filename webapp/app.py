@@ -402,10 +402,17 @@ def api_practices_list():
             if flt and lang != flt:
                 continue
             its = raw.get("items") or []
+            topic = str(raw.get("topic") or "")
+            # 附上该主题的作答进度，让用户一眼看到"这套做了几题"
+            dft = _read_draft(lang, topic) or {}
+            ditems = dft.get("items") or {}
+            done = sum(1 for v in ditems.values() if v.get("passed"))
             items.append({
                 "file": p.name,
                 "lang": lang,
-                "topic": str(raw.get("topic") or ""),
+                "topic": topic,
+                "done": done,
+                "draft_updated": dft.get("updated_text") or "",
                 "count": len(its),
                 "titles": [str(i.get("title") or "") for i in its][:4],
                 "weak_used": bool(raw.get("weak_used")),
@@ -493,6 +500,133 @@ def api_practice_record():
     except Exception as e:
         return jsonify(error=f"记录异常: {e}"), 500
     return jsonify(stats=pr)
+
+
+# ===== 练习作答草稿：让「上次没做完的练习」下次能接着做 =====
+
+def _draft_dir():
+    d = data_dir() / "practice_draft"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _draft_key(lang: str, topic: str) -> str:
+    """草稿按「语言 + 主题」定身份，而不是按生成时间。
+
+    为什么不用文件名做 key：同一课可能反复生成多套练习（每次题目略变），
+    但用户要接着做的是「这一课的练习」，不该因为重新生成就丢掉进度。
+    主题可能含中文/标点，用 sha256 前 16 位做文件名，既安全又稳定。
+    """
+    import hashlib
+    raw = f"{lang.strip()}||{topic.strip()}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _draft_path(lang: str, topic: str):
+    d = _draft_dir().resolve()
+    p = (d / (_draft_key(lang, topic) + ".json")).resolve()
+    # 双保险：算出来的路径必须仍在草稿目录内
+    if not str(p).startswith(str(d)):
+        return None
+    return p
+
+
+def _read_draft(lang: str, topic: str):
+    p = _draft_path(lang, topic)
+    if not p or not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+
+
+@app.get("/api/practice/draft")
+def api_practice_draft_get():
+    """取某课练习的作答草稿。没有则返回空结构，前端不必区分 404。"""
+    lang = (request.args.get("lang") or "").strip()
+    topic = (request.args.get("topic") or "").strip()
+    if not lang or not topic:
+        return jsonify(error="lang 与 topic 必填"), 400
+    d = _read_draft(lang, topic)
+    if not d:
+        return jsonify(lang=lang, topic=topic, items={}, updated=0, empty=True)
+    return jsonify(d)
+
+
+@app.post("/api/practice/draft")
+def api_practice_draft_save():
+    """保存作答进度。
+
+    前端可在两种时机调用：
+    - 停止输入约 1 秒后（防抖）自动保存草稿
+    - 每次判题后保存通过状态
+    只存「代码 / 是否通过 / 当前题号」，不存题目本身：
+    题目会随重新生成而变化，代码才是用户真正的劳动成果。
+    """
+    body = request.get_json(force=True, silent=True) or {}
+    lang = (body.get("lang") or "").strip()
+    topic = (body.get("topic") or "").strip()
+    if not lang or not topic:
+        return jsonify(error="lang 与 topic 必填"), 400
+
+    items_in = body.get("items")
+    if not isinstance(items_in, dict):
+        return jsonify(error="items 必须是对象"), 400
+
+    # 规整：只保留 {code:str, passed:bool, tries:int}，避免任意结构塞进来
+    items = {}
+    for k, v in list(items_in.items())[:200]:
+        idx = str(k)
+        if not idx.isdigit():
+            continue
+        if not isinstance(v, dict):
+            continue
+        code = v.get("code")
+        items[idx] = {
+            "code": str(code)[:20000] if code is not None else "",
+            "passed": bool(v.get("passed")),
+            "tries": int(v.get("tries") or 0),
+        }
+
+    p = _draft_path(lang, topic)
+    if not p:
+        return jsonify(error="非法主题"), 400
+
+    payload = {
+        "lang": lang,
+        "topic": topic,
+        "items": items,
+        "cursor": max(0, int(body.get("cursor") or 0)),
+        "total": max(0, int(body.get("total") or 0)),
+        "updated": time.time(),
+        "updated_text": time.strftime("%Y-%m-%d %H:%M"),
+    }
+    try:
+        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                     encoding="utf-8")
+    except OSError as e:
+        return jsonify(error=f"保存失败: {e}"), 500
+    passed = sum(1 for i in items.values() if i.get("passed"))
+    return jsonify(ok=True, saved=len(items), passed=passed,
+                   cursor=payload["cursor"], total=payload["total"],
+                   updated_text=payload["updated_text"])
+
+
+@app.delete("/api/practice/draft")
+def api_practice_draft_clear():
+    """清空某课作答草稿（重新开始）。"""
+    lang = (request.args.get("lang") or "").strip()
+    topic = (request.args.get("topic") or "").strip()
+    if not lang or not topic:
+        return jsonify(error="lang 与 topic 必填"), 400
+    p = _draft_path(lang, topic)
+    if p and p.exists():
+        try:
+            p.unlink()
+        except OSError as e:
+            return jsonify(error=f"删除失败: {e}"), 500
+    return jsonify(ok=True)
 
 
 @app.post("/api/review")

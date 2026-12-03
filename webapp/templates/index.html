@@ -101,6 +101,17 @@
   .prac-group-head { font-size:13px; color:#bcdcff; padding:4px 0; border-bottom:1px solid var(--line); }
   .prac-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:5px 0 5px 10px; }
   .prac-row .stat { margin:0; }
+  /* 练习进度条：横向细条，比纯数字更快看出完成度 */
+  .prac-prog {
+    display:inline-block; width:88px; height:5px; border-radius:3px;
+    background:#1a2233; box-shadow:inset 0 1px 2px rgba(0,0,0,.4);
+    overflow:hidden; flex:0 0 auto;
+  }
+  .prac-prog > i {
+    display:block; height:100%; border-radius:3px;
+    background:linear-gradient(90deg, #2f9e6b, #3ecf8e);
+    transition:width .3s ease;
+  }
   @media (max-width: 900px) { .learn-layout { flex-direction:column; } .learn-toc { width:100%; flex:none; position:static; max-height:300px; } }
 
   /* ====== 多开模式：多个页签同时显示 ====== */
@@ -1646,12 +1657,33 @@ async function showPracticeList(force) {
     html += `<div class="prac-group"><div class="prac-group-head">${esc(topic)}`
           + `<span class="stat"> · ${groups[topic].length} 套</span></div>`;
     groups[topic].forEach(i => {
+      // 这套练习的作答进度：done/count。有进度就把按钮改成"继续做题"
+      const done = Number(i.done || 0);
+      const total = Number(i.count || 0);
+      const started = done > 0;
+      const finished = total > 0 && done >= total;
+      const label = finished ? '✓ 已完成（重做）'
+                  : started ? `↩ 继续做题（${done}/${total}）`
+                  : '开始做题';
+      const btnStyle = finished
+        ? 'padding:4px 10px;font-size:12px;background:transparent;border:1px solid #3d5a86;color:#a9c6f2;'
+        : started
+          ? 'padding:4px 10px;font-size:12px;'
+          : 'padding:4px 10px;font-size:12px;';
+      // 进度条：让"做了多少"比数字更直观
+      const barW = total ? Math.round(100 * Math.min(done, total) / total) : 0;
+      const prog = started
+        ? `<span class="prac-prog" title="已完成 ${done}/${total} 题">
+             <i style="width:${barW}%"></i></span>
+           <span class="stat">${done}/${total}${i.draft_updated ? ' · ' + esc(i.draft_updated) : ''}</span>`
+        : '';
       html += `<div class="prac-row">
         <span class="stat">${esc(i.mtime)}</span>
-        <span class="stat">${i.count} 题${i.weak_used ? ' · 薄弱点强化' : ''}</span>
-        <button class="go" style="padding:4px 10px;font-size:12px;"
-          onclick="openSavedPractice('${esc(i.file)}')">开始做题</button>
-        <span class="stat">${esc((i.titles || []).join(' / ')).slice(0, 90)}</span>
+        <span class="stat">${total} 题${i.weak_used ? ' · 薄弱点强化' : ''}</span>
+        ${prog}
+        <button class="go" style="${btnStyle}"
+          onclick="openSavedPractice('${esc(i.file)}')">${label}</button>
+        <span class="stat">${esc((i.titles || []).join(' / ')).slice(0, 70)}</span>
       </div>`;
     });
     html += '</div>';
