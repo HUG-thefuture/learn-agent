@@ -2,6 +2,86 @@
 let _runSeq = 0;
 var NL = String.fromCharCode(10);
 
+// ---- 代码框的 Tab 键处理 ----
+// 默认行为是"跳到下一个可聚焦元素"，在代码框里非常碍事：
+// 想缩进却直接把焦点丢到下一栏去了。这里接管 Tab：
+//   Tab / Shift+Tab  单行：插入 4 空格 / 删除行首 4 空格
+//   多行选中时      整体缩进 / 反缩进，并保持选区不变
+var INDENT = "    ";
+
+function insertIndent(ta, outdent) {
+  var s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
+  var lineStart = v.lastIndexOf("\n", s - 1) + 1;
+  var multi = v.slice(s, e).indexOf("\n") >= 0;
+
+  if (!outdent) {
+    if (multi) {
+      // 选中多行：每行前加缩进
+      var seg = v.slice(lineStart, e);
+      var lines = seg.split("\n");
+      for (var i = 0; i < lines.length; i++) lines[i] = INDENT + lines[i];
+      var grown = lines.join("\n");
+      ta.value = v.slice(0, lineStart) + grown + v.slice(e);
+      ta.selectionStart = lineStart;
+      ta.selectionEnd = lineStart + grown.length;
+    } else {
+      ta.value = v.slice(0, s) + INDENT + v.slice(e);
+      ta.selectionStart = ta.selectionEnd = s + INDENT.length;
+    }
+    return;
+  }
+
+  // 反缩进：选区覆盖的每一行，去掉一个 INDENT 前缀
+  var endLine = v.indexOf("\n", e);
+  if (endLine === -1) endLine = v.length;
+  var block = v.slice(lineStart, endLine);
+  var rows = block.split("\n");
+  var removedFirst = 0, removedTotal = 0;
+  for (var j = 0; j < rows.length; j++) {
+    var cut = 0;
+    if (rows[j].slice(0, INDENT.length) === INDENT) cut = INDENT.length;
+    else if (rows[j][0] === "\t") cut = 1;
+    else {
+      // 不足一个缩进宽度时，去掉行首连续空格
+      while (cut < INDENT.length && rows[j][cut] === " ") cut++;
+    }
+    if (j === 0) removedFirst = cut;
+    removedTotal += cut;
+    rows[j] = rows[j].slice(cut);
+  }
+  var shrunk = rows.join("\n");
+  ta.value = v.slice(0, lineStart) + shrunk + v.slice(endLine);
+  if (multi) {
+    ta.selectionStart = Math.max(lineStart, s - removedFirst);
+    ta.selectionEnd = Math.max(ta.selectionStart, e - removedTotal);
+  } else {
+    var ns = Math.max(lineStart, s - INDENT.length);
+    ta.selectionStart = ta.selectionEnd = ns;
+  }
+}
+
+function attachTabKey(ta) {
+  if (!ta || !ta.addEventListener) return ta;
+  // dataset 在极简 DOM 环境（测试 mock）里可能不存在，用属性兜底，
+  // 免得为了"幂等绑定"反倒让调用方崩掉。
+  var marked = ta.dataset ? ta.dataset.tabBound === "1" : ta.__tabBound === true;
+  if (marked) return ta;
+  if (ta.dataset) ta.dataset.tabBound = "1";
+  else ta.__tabBound = true;
+  ta.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Tab") return;
+    ev.preventDefault();          // 关键：阻止焦点跳到下一个元素
+    ev.stopPropagation();
+    var before = ta.value;
+    insertIndent(ta, ev.shiftKey);
+    // 值变了才派发 input，让自动保存等逻辑照常触发
+    if (ta.value !== before) {
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  return ta;
+}
+
 function codeLab(src, lang) {
   var id = "lab" + (++_runSeq);
   var py = !lang || /^(py|python|python3)$/i.test(lang);
@@ -38,6 +118,7 @@ function codeLab(src, lang) {
   ta.style.lineHeight = "1.5";
   ta.style.whiteSpace = "pre";
   ta.value = src;
+  attachTabKey(ta);
   d.appendChild(ta);
   var out = document.createElement("pre");
   out.id = id + "-out";
@@ -380,7 +461,9 @@ function buildPracticeItem(jobId, idx, it, lang, topic) {
   ta.style.fontSize = "13px";
   ta.style.width = "100%";
   ta.style.whiteSpace = "pre";
+  ta.style.tabSize = "4";
   ta.value = it.starter || "";
+  attachTabKey(ta);
   box.appendChild(ta);
   var bar = document.createElement("div");
   bar.className = "row";

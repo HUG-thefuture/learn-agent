@@ -1145,14 +1145,30 @@ async function init() {
     setTimeout(() => { openTopicBoth(_lang, _topic).catch(() => {}); }, 300);
   }
   // 代码框 Tab 键缩进（而非跳焦）
-  $('#lc-code').addEventListener('keydown', e => {
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const t = e.target, s = t.selectionStart, en = t.selectionEnd;
-      t.value = t.value.slice(0, s) + '    ' + t.value.slice(en);
-      t.selectionStart = t.selectionEnd = s + 4;
+  // 力扣编辑器的 Tab：原本只支持"插入 4 空格"，Shift+Tab 仍会跳出输入框。
+  // 注意 labs.js 在页面底部加载，此处执行时它还不在，必须等 load 后再绑定，
+  // 否则 if(window.attachTabKey) 恒为假，等于没升级。
+  bindLcTab();
+  function bindLcTab() {
+    if (window.attachTabKey) {
+      window.attachTabKey($('#lc-code'));
+      return;
     }
-  });
+    window.addEventListener('load', function () {
+      if (window.attachTabKey) {
+        window.attachTabKey($('#lc-code'));
+      } else {
+        // labs.js 万一没加载成功，至少保证 Tab 不会把焦点跳走
+        $('#lc-code').addEventListener('keydown', e => {
+          if (e.key !== 'Tab') return;
+          e.preventDefault();
+          const t = e.target, s = t.selectionStart, en = t.selectionEnd;
+          t.value = t.value.slice(0, s) + '    ' + t.value.slice(en);
+          t.selectionStart = t.selectionEnd = s + 4;
+        });
+      }
+    }, { once: true });
+  }
   loadCloud();
   refreshJobs();
   showTrainReport(); // 页面加载即显示上次训练报告，不再"自动关闭"
