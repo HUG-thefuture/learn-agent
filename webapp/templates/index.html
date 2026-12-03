@@ -1,11 +1,13 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>learn-agent 编程学习助手</title>
 <style>
-  :root { --bg:#0f1420; --panel:#1a2233; --line:#2a3450; --fg:#e8edf7; --dim:#93a0bd; --acc:#5b9dff; --ok:#3ecf8e; --bad:#ff6b6b; --warn:#f7c948; }
+  :root { --bg:#0f1420; --panel:#1a2233; --line:#2a3450; --fg:#e8edf7; --dim:#93a0bd; --acc:#5b9dff; --ok:#3ecf8e; --bad:#ff6b6b; --warn:#f7c948;
+    --ui: "Inter","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+    --mono: Consolas,"JetBrains Mono","Cascadia Mono",monospace; }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font-family:"Microsoft YaHei",system-ui,sans-serif; }
   header { padding:14px 22px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:14px; }
@@ -111,8 +113,10 @@
     gap:14px; align-items:start; max-width:1800px; }
   /* 多开模式只点亮一栏时，让它占满整行（否则半宽很浪费） */
   body.multi main.single-panel { grid-template-columns:minmax(0,1fr); }
-  /* 三栏及以上时让第一栏跨两列，避免最后一格空着 */
-  body.multi main.three-panels > .panel.active:nth-child(1) { grid-column:1 / -1; }
+  /* 三栏及以上：第一栏跨两列，避免最后一格空着。
+     注意：不能用 :nth-child(1)——未激活的 #p-chat 也占序位，规则永不命中。
+     改由 syncMultiGrid() 打 data-span 标记，按【可见面板】顺序生效。 */
+  body.multi main.three-panels > .panel[data-span="wide"] { grid-column:1 / -1; }
   body.multi .panel { min-height:0; }
   body.multi .panel.active { display:block; }
   body.multi nav button.active { border-color:var(--acc); box-shadow:inset 0 -2px 0 var(--acc); }
@@ -151,6 +155,554 @@
     .learn-main.split > .wb-right { position:static; max-height:none; }
     .wb-resizer { display:none; }
   }
+
+  /* ======================================================================
+     INCREMENT 1 · 页头与章节导航
+     目标：建立视觉层次，让"当前在哪一章"一眼可辨
+     ====================================================================== */
+
+  header {
+    padding: 0; border-bottom: 1px solid var(--line);
+    display: flex; align-items: stretch; gap: 0;
+    background: linear-gradient(180deg, #151c2b 0%, #121826 100%);
+    box-shadow: 0 8px 24px -16px rgba(0,0,0,.9);
+    flex-wrap: wrap;
+  }
+  header h1 {
+    font-size: 17px; margin: 0; padding: 15px 22px;
+    font-weight: 700; letter-spacing: .2px;
+    display: flex; align-items: center; gap: 9px;
+    border-right: 1px solid var(--line);
+    font-family: var(--ui);
+    white-space: nowrap;
+  }
+  header h1::before {
+    content: ""; width: 9px; height: 9px; border-radius: 2px;
+    background: var(--acc);
+    box-shadow: 0 0 0 3px rgba(91,157,255,.18);
+    flex: 0 0 auto;
+  }
+  header .meta {
+    color: var(--dim); font-size: 12px;
+    display: flex; align-items: center; padding: 0 18px;
+  }
+  #status {
+    flex: 1 1 260px; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    display: block; line-height: 1.45;
+    padding-top: 13px; padding-bottom: 13px;
+    font-family: var(--ui);
+  }
+  #cloud-info {
+    color: #6f7a92; font-size: 11.5px;
+    max-width: 46%; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    border-left: 1px solid var(--line);
+    font-family: var(--ui);
+  }
+  .cloud-toggle, #multi-toggle {
+    background: transparent; border: 1px solid var(--line);
+    border-radius: 7px; padding: 0 12px; margin: 10px 8px 10px 0;
+    font-size: 12.5px; font-family: var(--ui);
+    transition: background .16s, border-color .16s, color .16s;
+    white-space: nowrap;
+  }
+  .cloud-toggle:hover, #multi-toggle:hover { background: #1b2436; }
+  .cloud-toggle.on, #multi-toggle.on {
+    border-color: var(--acc); color: #cfe3ff;
+    background: rgba(91,157,255,.10);
+  }
+  .cloud-toggle input, #multi-toggle input {
+    accent-color: var(--acc); width: 14px; height: 14px; margin: 0 2px 0 0;
+  }
+
+  nav {
+    display: flex; gap: 2px; padding: 0 18px;
+    background: #0e1421;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto; scrollbar-width: none;
+  }
+  nav::-webkit-scrollbar { display: none; }
+  nav button {
+    position: relative;
+    background: none; border: none; color: #7b8399;
+    padding: 13px 16px 12px; cursor: pointer;
+    font-size: 13.5px; font-family: var(--ui); font-weight: 500;
+    border-radius: 0; white-space: nowrap; flex: 0 0 auto;
+    transition: color .16s, background .16s;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+  nav button::after {
+    content: ""; position: absolute; left: 12px; right: 12px; bottom: 0;
+    height: 2px; background: transparent; border-radius: 2px 2px 0 0;
+    transition: background .16s;
+  }
+  nav button:hover { color: #cfd8ea; background: rgba(255,255,255,.025); }
+  nav button.active { color: #eef3ff; }
+  nav button.active::after { background: var(--acc); }
+  nav button .idx {
+    font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+    color: #4d5568; letter-spacing: .4px; transition: color .16s;
+  }
+  nav button.active .idx { color: var(--acc); }
+  nav button .ico { font-size: 13px; line-height: 1; opacity: .85; }
+  nav button.active .ico { opacity: 1; }
+
+  body.multi nav button.active {
+    background: rgba(91,157,255,.09);
+    border-radius: 6px 6px 0 0;
+  }
+  body.multi nav button::after { left: 8px; right: 8px; }
+
+  main { padding: 20px 22px 40px; }
+  .panel { padding: 18px 20px; }
+
+  /* ======================================================================
+     INCREMENT 2 · 按钮体系 + 面板节奏
+     目标：按钮分主次（primary / secondary / ghost），点按有反馈
+     ====================================================================== */
+
+  /* 修正 #status 权重（上一版把 nav 挤小了） */
+  #status {
+    flex: 1 1 300px; min-width: 0; font-size: 12px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding: 13px 18px; line-height: 1.45;
+    display: block; font-family: var(--ui);
+    color: #8f9ab0;
+  }
+  #cloud-info { flex: 0 1 auto; }
+
+  /* --- 按钮三级制 --- */
+  button.go {
+    background: var(--acc); border: 1px solid transparent; color: #fff;
+    padding: 8px 16px; border-radius: 7px; cursor: pointer;
+    font-size: 13.5px; font-family: var(--ui); font-weight: 600;
+    line-height: 1.2; white-space: nowrap;
+    transition: background .16s, box-shadow .16s, transform .06s, border-color .16s;
+    box-shadow: 0 1px 2px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.10);
+  }
+  button.go:hover { background: #6fa8ff; }
+  button.go:active { transform: translateY(1px); box-shadow: 0 0 0 rgba(0,0,0,0); }
+  button.go:focus-visible { outline: 2px solid #9cc4ff; outline-offset: 2px; }
+  button.go:disabled { opacity: .42; cursor: not-allowed; box-shadow: none; }
+
+  /* 次要按钮：内联 style 里的 background:#2a3450 会被这里盖住 → 用属性选择器兜底 */
+  button.go[style*="2a3450"] {
+    background: transparent !important;
+    border: 1px solid var(--line);
+    color: #b6c2da; font-weight: 500;
+    box-shadow: none;
+  }
+  button.go[style*="2a3450"]:hover {
+    background: #1c2536 !important; color: #e6ecf8; border-color: #3d4a68;
+  }
+
+  /* 小号按钮（目录刷新等） */
+  button.go[style*="font-size:12px"] {
+    padding: 4px 10px; font-size: 12px !important; border-radius: 6px;
+  }
+
+  /* --- 操作区：成组对齐，不再挤成一行 --- */
+  #p-learn > .row, #p-lc .row, #p-kb > .row, #p-wf > .row,
+  #p-train > .row {
+    flex-wrap: wrap; align-items: center; gap: 8px;
+    margin: 10px 0 14px;
+  }
+  /* 学习页的按钮按语义分组：组间加分隔 */
+  #p-learn > .row > button.go { flex: 0 0 auto; }
+
+  /* --- 输入控件：统一高度与焦点态 --- */
+  input, select, textarea {
+    background: #0d1220; border: 1px solid var(--line); color: var(--fg);
+    border-radius: 7px; padding: 8px 12px; font-size: 14px;
+    font-family: var(--ui);
+    transition: border-color .16s, box-shadow .16s;
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none; border-color: var(--acc);
+    box-shadow: 0 0 0 3px rgba(91,157,255,.16);
+  }
+  input::placeholder, textarea::placeholder { color: #5d687e; }
+  select { cursor: pointer; }
+
+  /* --- 面板：统一的页面节奏 --- */
+  .panel {
+    padding: 18px 20px 20px;
+    border-radius: 12px;
+    box-shadow: 0 1px 0 rgba(255,255,255,.03) inset,
+                0 18px 40px -30px rgba(0,0,0,.9);
+  }
+  .panel > .stat:first-of-type {
+    margin: 0 0 4px; padding: 0 0 12px;
+    border-bottom: 1px dashed #222b3d;
+    font-size: 13px; line-height: 1.7;
+  }
+
+  /* 页签内容切换时轻微淡入，避免生硬跳变 */
+  @keyframes panelIn {
+    from { opacity: 0; transform: translateY(3px); }
+    to   { opacity: 1; transform: none; }
+  }
+  .panel.active { animation: panelIn .18s ease-out both; }
+  @media (prefers-reduced-motion: reduce) {
+    .panel.active { animation: none; }
+    button.go { transition: none; }
+  }
+
+  /* ======================================================================
+     INCREMENT 3 · 对话页满宽 + 空状态
+     目标：首屏不空荡；内容占满可用宽度，不再被 max-width 挤在中间
+     ====================================================================== */
+
+  main { max-width: none; padding: 20px 26px 48px; }
+
+  /* 对话页：文本框撑满，聊天区给足高度 */
+  #chatlog {
+    height: min(62vh, 560px); min-height: 320px;
+    padding: 16px 18px; margin-bottom: 12px;
+    border-radius: 10px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.03);
+  }
+  #p-chat > .row { gap: 10px; margin: 0; }
+  #p-chat > .row #chat-in { font-size: 14.5px; padding: 11px 14px; }
+  #p-chat > .row button.go { padding: 11px 26px; }
+
+  /* 空状态：引导用户第一句话 */
+  .chat-empty {
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; height: 100%; gap: 22px;
+    text-align: center; color: var(--dim); padding: 24px 16px;
+  }
+  .chat-empty .lead {
+    font-size: 15px; color: #9fb0cc; font-family: var(--ui);
+    letter-spacing: .2px;
+  }
+  .chat-empty .lead b { color: #dce7fa; font-weight: 600; }
+  .chat-starters {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px; width: min(100%, 860px);
+  }
+  .chat-starter {
+    text-align: left; background: #131a29; border: 1px solid #222c40;
+    border-radius: 9px; padding: 12px 14px; cursor: pointer;
+    color: #a8b6cf; font-size: 13px; font-family: var(--ui); line-height: 1.55;
+    transition: border-color .16s, background .16s, transform .08s;
+  }
+  .chat-starter:hover {
+    border-color: var(--acc); background: #162033; color: #e2ecff;
+  }
+  .chat-starter:active { transform: translateY(1px); }
+  .chat-starter .k {
+    display: block; font-family: var(--mono); font-size: 10.5px;
+    color: #5b6b88; letter-spacing: .6px; margin-bottom: 3px;
+  }
+  .chat-starter:hover .k { color: var(--acc); }
+
+  /* 空状态清掉后不再占位 */
+  .chat-empty[hidden] { display: none; }
+
+  /* ======================================================================
+     INCREMENT 3b · 引导卡片等宽四列（原来 auto-fit 会排成 3+1）
+     ====================================================================== */
+  .chat-starters {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: min(100%, 1080px);
+  }
+  @media (max-width: 1100px) {
+    .chat-starters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .chat-starters { grid-template-columns: 1fr; }
+  }
+
+  /* ======================================================================
+     INCREMENT 4 · 学习页工具条分组 + 侧栏标题不折断
+     问题：11 个按钮挤在一行；侧栏「刷新」被压成竖排；边学边练按钮看不见
+     ====================================================================== */
+
+  /* 工具条：左侧"输入+主操作"，右侧"查看类"分开，自动换行 */
+  #p-learn > .row {
+    display: grid;
+    grid-template-columns: minmax(120px, 160px) minmax(200px, 1fr) auto;
+    grid-auto-flow: row;
+    align-items: center; gap: 8px 10px;
+    padding: 12px 14px; margin: 0 0 14px;
+    background: #0d1220; border: 1px solid var(--line); border-radius: 10px;
+  }
+  /* 按钮组：连续按钮靠紧，组与组之间留白 */
+  #p-learn > .row > button.go {
+    flex: 0 0 auto; padding: 8px 14px; font-size: 13px;
+  }
+  /* 学习页主操作按钮在最右列时不被拉伸 */
+  #p-learn > .row > select, #p-learn > .row > input { width: 100%; }
+
+  /* 侧栏：标题不折行，刷新按钮固定尺寸 */
+  .learn-toc-head, .lc-toc-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: nowrap;
+  }
+  .learn-toc-head b, .lc-toc-head b {
+    flex: 1 1 auto; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-size: 13.5px; font-family: var(--ui); letter-spacing: .1px;
+  }
+  .learn-toc-head button.go, .lc-toc-head button.go {
+    flex: 0 0 auto; padding: 3px 9px !important; font-size: 11.5px !important;
+    white-space: nowrap;
+  }
+
+  /* 「边学边练」是学习页的关键功能，给它独立强调 */
+  #split-btn {
+    background: transparent !important;
+    border: 1px solid #3d5a86 !important;
+    color: #a9c6f2 !important;
+    font-weight: 600 !important;
+  }
+  #split-btn:hover {
+    background: rgba(91,157,255,.13) !important;
+    border-color: var(--acc) !important;
+    color: #dbe9ff !important;
+  }
+  #split-btn.on {
+    background: var(--ok) !important; border-color: var(--ok) !important;
+    color: #06251a !important;
+  }
+
+  /* 侧栏进度条更精致 */
+  .learn-toc-progress { font-size: 12px; color: #7d8aa3; line-height: 1.7; }
+  .learn-toc-progress .bar {
+    height: 6px; background: #18202f; border-radius: 4px; margin-top: 5px;
+    box-shadow: inset 0 1px 2px rgba(0,0,0,.4);
+  }
+  .learn-toc-progress .bar > i {
+    background: linear-gradient(90deg, #2f9e6b, var(--ok));
+    border-radius: 4px; transition: width .3s ease;
+  }
+
+  /* 阶段摘要：像目录条目，有悬停反馈 */
+  .learn-stage > summary {
+    padding: 6px 6px; border-radius: 6px;
+    transition: background .14s, color .14s;
+  }
+  .learn-stage > summary:hover { background: #182031; color: #e4ecff; }
+  .learn-stage > summary .cnt { font-family: var(--mono); font-size: 11px; }
+  .learn-toc-item {
+    padding: 5px 8px 5px 16px; border-radius: 6px;
+    border-left: 2px solid transparent;
+    transition: background .14s, color .14s, border-color .14s;
+  }
+  .learn-toc-item:hover { border-left-color: #33507a; }
+  .learn-toc-item.active {
+    background: #1a2740; border-left-color: var(--acc);
+  }
+  .learn-toc-item .t { font-size: 12.8px; }
+
+  /* 响应式：窄屏工具条单列 */
+  @media (max-width: 820px) {
+    #p-learn > .row { grid-template-columns: 1fr; }
+  }
+
+  /* ======================================================================
+     INCREMENT 5 · 学习页工具条改为弹性两行（撤销 inc4 的网格）
+     网格会让按钮忽大忽小；改为：输入行 + 按钮行，按钮等距不拉伸
+     ====================================================================== */
+
+  /* 覆盖 inc4 的 grid */
+  #p-learn > .row {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 8px; padding: 12px 14px; margin: 0 0 14px;
+    background: #0d1220; border: 1px solid var(--line); border-radius: 10px;
+  }
+  #p-learn > .row > select {
+    flex: 0 0 148px; width: 148px;
+  }
+  #p-learn > .row > input {
+    flex: 1 1 260px; min-width: 180px;
+  }
+  /* 按钮：固定内容宽度，绝不拉伸 */
+  #p-learn > .row > button.go {
+    flex: 0 0 auto;
+    padding: 8px 14px; font-size: 13px;
+  }
+  /* 第一行末尾的按钮换行到下一行起始 */
+  #p-learn > .row > button.go:first-of-type { margin-right: 4px; }
+  /* 按钮组之间的视觉分隔：在"历史练习"前加一条竖线 */
+  #p-learn > .row > button[onclick*="showPracticeList"] {
+    margin-left: 10px;
+  }
+  #p-learn > .row > button[onclick*="showPracticeList"]::before {
+    content: ""; position: absolute; left: -6px; top: 50%;
+    transform: translateY(-50%);
+    width: 1px; height: 18px; background: #2a3450;
+  }
+  #p-learn > .row > button.go { position: relative; }
+
+  /* ======================================================================
+     INCREMENT 6 · 侧栏宽度与标题、内容区留白
+     问题：侧栏 190px 太窄，标题被截成「Python 课程...」
+     ====================================================================== */
+
+  body.multi .learn-toc { width: 232px; flex-basis: 232px; }
+  body.multi .lc-toc    { width: 232px; flex-basis: 232px; }
+
+  .learn-toc, .lc-toc {
+    padding: 12px 12px 10px;
+    border-radius: 10px;
+    box-shadow: 0 1px 0 rgba(255,255,255,.03) inset;
+  }
+  /* 标题允许两行，不再截断文字 */
+  .learn-toc-head b, .lc-toc-head b {
+    white-space: normal; overflow: visible; text-overflow: clip;
+    line-height: 1.35; font-size: 13px;
+  }
+  .learn-toc-list, .lc-toc-list { padding-right: 2px; }
+  /* 滚动条弱化，别抢视觉 */
+  .learn-toc-list::-webkit-scrollbar, .lc-toc-list::-webkit-scrollbar,
+  #learn-jobs::-webkit-scrollbar, #lc-jobs::-webkit-scrollbar,
+  #task-jobs::-webkit-scrollbar, #chatlog::-webkit-scrollbar { width: 8px; }
+  .learn-toc-list::-webkit-scrollbar-thumb, .lc-toc-list::-webkit-scrollbar-thumb,
+  #learn-jobs::-webkit-scrollbar-thumb, #lc-jobs::-webkit-scrollbar-thumb,
+  #task-jobs::-webkit-scrollbar-thumb, #chatlog::-webkit-scrollbar-thumb {
+    background: #2b3550; border-radius: 4px;
+  }
+  .learn-toc-list::-webkit-scrollbar-thumb:hover, .lc-toc-list::-webkit-scrollbar-thumb:hover {
+    background: #3a4665;
+  }
+  .learn-toc-list::-webkit-scrollbar-track, .lc-toc-list::-webkit-scrollbar-track,
+  #chatlog::-webkit-scrollbar-track { background: transparent; }
+
+  /* 右栏/主内容区：给一点内边距，避免贴着分隔线 */
+  .wb-left, .wb-right { padding: 0 2px; }
+  .learn-main { gap: 10px; }
+  .lc-main { padding-left: 2px; }
+
+  /* ======================================================================
+     INCREMENT 7 · 力扣列表 / 表格 / 任务卡片
+     问题：表格里每行 3 个实心蓝按钮齐刷刷，主次不分、视觉噪音大
+     ====================================================================== */
+
+  /* 表格：去掉粗边框，用细横线，行有悬停 */
+  table { border-collapse: collapse; font-size: 13px; }
+  th {
+    font-family: var(--ui); font-size: 11.5px; font-weight: 600;
+    letter-spacing: .6px; text-transform: uppercase;
+    color: #64708a; padding: 9px 10px; border-bottom: 1px solid #2a3450;
+    background: transparent;
+  }
+  td { padding: 8px 10px; border-bottom: 1px solid #1d2536; vertical-align: middle; }
+  tr:hover td { background: #151d2c; }
+  /* 表格内的操作按钮：默认次级（描边），悬停才点亮 */
+  #lc-list td button.go,
+  td button.go {
+    background: transparent; border: 1px solid #2c3852; color: #9fb0cc;
+    box-shadow: none; font-weight: 500;
+    padding: 5px 12px; font-size: 12.5px; margin-right: 4px;
+  }
+  #lc-list td button.go:hover,
+  td button.go:hover {
+    border-color: var(--acc); color: #dcebff; background: rgba(91,157,255,.10);
+  }
+  /* 「动手写」是每行主操作：保持主色 */
+  #lc-list td button.go[onclick*="openEditor"] {
+    background: var(--acc); border-color: transparent; color: #fff; font-weight: 600;
+  }
+  #lc-list td button.go[onclick*="openEditor"]:hover { background: #6fa8ff; }
+
+  /* slug 列等宽显示 */
+  #lc-list td:first-child {
+    font-family: var(--mono); font-size: 12px; color: #7d8aa3;
+    white-space: nowrap;
+  }
+  /* 难度徽标 */
+  #lc-list td:nth-child(3) {
+    font-family: var(--ui); font-size: 12px; white-space: nowrap;
+  }
+
+  /* 任务卡片 */
+  .job {
+    border: 1px solid #242e42; border-radius: 9px;
+    padding: 12px 14px; margin: 10px 0;
+    background: #121a27;
+    transition: border-color .16s;
+  }
+  .job:hover { border-color: #2f3c56; }
+  .job summary {
+    cursor: pointer; font-family: var(--ui); font-size: 13px;
+    padding: 2px 0; list-style: none;
+  }
+  .job summary::-webkit-details-marker { display: none; }
+  .job summary::before {
+    content: "\\25B8"; display: inline-block; margin-right: 6px;
+    color: #5b6b88; transition: transform .16s;
+  }
+  .job[open] summary::before { transform: rotate(90deg); }
+  .job[open] summary { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed #222b3d; }
+
+  /* 代码/结果块 */
+  pre.result {
+    background: #0c1219; border: 1px solid #1e2739; border-radius: 8px;
+    padding: 11px 13px; white-space: pre-wrap; font-size: 12.8px;
+    font-family: var(--mono); line-height: 1.6; max-height: 320px; overflow: auto;
+    color: #c6d2e6;
+  }
+
+  /* ======================================================================
+     INCREMENT 8 · 训练 / 知识库 / 任务工作流 页
+     目标：三个简单页与学习页控制条风格统一；检索框更醒目
+     ====================================================================== */
+
+  /* --- 控制条卡片：训练 / 工作流 的操作行 --- */
+  #p-train > .row, #p-wf > .row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 13px 15px; margin: 12px 0 14px;
+    background: #0d1220; border: 1px solid var(--line); border-radius: 10px;
+  }
+  /* label 内嵌控件对齐 */
+  #p-train > .row > label.stat {
+    margin: 0; display: inline-flex; align-items: center; gap: 7px;
+    font-size: 13px; color: #9fb0cc; font-family: var(--ui);
+  }
+  #p-train > .row input[type="number"] {
+    width: 84px; padding: 7px 10px; font-size: 13.5px;
+  }
+  #p-train > .row input[type="checkbox"],
+  #p-wf input[type="checkbox"] { accent-color: var(--acc); width: 15px; height: 15px; }
+
+  /* --- 知识库：检索条做成醒目的搜索卡 --- */
+  #p-kb > .row {
+    display: flex; gap: 10px; align-items: center;
+    padding: 14px 16px; margin: 4px 0 16px;
+    background: #0d1220; border: 1px solid var(--line); border-radius: 10px;
+  }
+  #p-kb > .row > input {
+    font-size: 15px; padding: 11px 14px;
+    background: #0a0f1a; border-color: #263149;
+  }
+  #p-kb > .row > button.go { padding: 11px 24px; }
+  /* 检索结果的标签 pills：可点击，有 hover */
+  .pill {
+    transition: border-color .14s, color .14s, background .14s;
+  }
+  .pill:hover { border-color: var(--acc); color: #dcebff; background: rgba(91,157,255,.08); }
+
+  /* --- 空结果提示：给行动指引而不是干巴巴一行字 --- */
+  #kb-out .stat:only-child, .nf {
+    color: #6b7690; font-size: 13px;
+  }
+
+  /* ======================================================================
+     INCREMENT 9 · 修复审核发现的 CSS 特异性冲突
+     ① body.multi main 的 max-width:1800px 权重高于 main{max-width:none}
+        → 宽屏下硬留白。改到同样特异性的选择器上覆盖。
+     ② nav button.active 同时命中旧 box-shadow inset 与新 ::after
+        → 当前页签出现"双下划线"。移除旧的 inset 下划线，统一用 ::after。
+     ====================================================================== */
+  body.multi main { max-width: none; }
+
+  nav button.active,
+  body.multi nav button.active {
+    box-shadow: none;
+  }
 </style>
 </head>
 <body>
@@ -166,17 +718,35 @@
   <span class="meta" id="cloud-info"></span>
 </header>
 <nav>
-  <button data-p="chat" class="active">对话</button>
-  <button data-p="wf">任务工作流</button>
-  <button data-p="learn">语言学习</button>
-  <button data-p="lc">力扣刷题</button>
-  <button data-p="kb">知识库</button>
-  <button data-p="train">训练</button>
+  <button data-p="chat" class="active"><span class="idx">01</span><span class="ico">&#9993;</span>对话</button>
+  <button data-p="wf"><span class="idx">02</span><span class="ico">&#9881;</span>任务工作流</button>
+  <button data-p="learn"><span class="idx">03</span><span class="ico">&#128218;</span>语言学习</button>
+  <button data-p="lc"><span class="idx">04</span><span class="ico">&#9000;</span>力扣刷题</button>
+  <button data-p="kb"><span class="idx">05</span><span class="ico">&#128269;</span>知识库</button>
+  <button data-p="train"><span class="idx">06</span><span class="ico">&#9889;</span>训练</button>
 </nav>
 <main>
   <!-- 对话 -->
   <section id="p-chat" class="panel active">
-    <div id="chatlog"></div>
+    <div id="chatlog">
+      <div class="chat-empty" id="chat-empty">
+        <div class="lead">想学点什么？挑一个开始，或直接在下面提问。</div>
+        <div class="chat-starters">
+          <button class="chat-starter" onclick="startChat(this.dataset.q)" data-q="解释一下 Python 的装饰器，并给一个能跑的例子">
+            <span class="k">CONCEPT</span>解释 Python 装饰器，带可运行例子
+          </button>
+          <button class="chat-starter" onclick="startChat(this.dataset.q)" data-q="用 FastAPI 写一个带增删改查的文章接口，并说明怎么测">
+            <span class="k">BUILD</span>用 FastAPI 写文章增删改查接口
+          </button>
+          <button class="chat-starter" onclick="startChat(this.dataset.q)" data-q="力扣两数之和有哪些解法？复杂度分别是多少？">
+            <span class="k">ALGO</span>两数之和有几种解法，各是多少复杂度
+          </button>
+          <button class="chat-starter" onclick="startChat(this.dataset.q)" data-q="我的 Python 程序内存一直涨，怎么定位内存泄漏？">
+            <span class="k">DEBUG</span>Python 内存一直涨，怎么定位泄漏
+          </button>
+        </div>
+      </div>
+    </div>
     <div class="row">
       <select id="chat-model" style="max-width:220px"></select>
       <input id="chat-in" placeholder="问我编程问题…（Enter 发送）">
@@ -338,9 +908,13 @@ function isMultiMode() {
 function syncMultiGrid() {
   const main = document.querySelector('main');
   if (!main) return;
-  const n = document.querySelectorAll('main > .panel.active').length;
+  const visible = document.querySelectorAll('main > .panel.active');
+  const n = visible.length;
   main.classList.toggle('single-panel', isMultiMode() && n <= 1);
   main.classList.toggle('three-panels', isMultiMode() && n >= 3);
+  // 按可见面板顺序，只给第一个打跨列标记（CSS 的 :nth-child 数不到可见顺序）
+  document.querySelectorAll('main > .panel').forEach(p => p.removeAttribute('data-span'));
+  if (isMultiMode() && n >= 3) visible[0].setAttribute('data-span', 'wide');
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   const multi = isMultiMode();
@@ -1368,8 +1942,20 @@ async function askFollowup() {
   refreshJobs();
 }
 
+function startChat(q) {
+  // 空状态快捷入口：填入输入框并直接发送
+  const inp = $('#chat-in');
+  if (!inp) return;
+  inp.value = q || '';
+  sendChat();
+}
+function clearChatEmpty() {
+  const e = $('#chat-empty');
+  if (e && !e.hidden) e.hidden = true;
+}
 async function sendChat() {
   const inp = $('#chat-in'), msg = inp.value.trim(); if (!msg) return;
+  clearChatEmpty();
   inp.value = '';
   $('#chatlog').insertAdjacentHTML('beforeend', `<div class="me">你</div><div class="bot">${esc(msg)}</div><div class="me">助手</div><div class="bot" id="tmp">思考中…</div>`);
   $('#chatlog').scrollTop = $('#chatlog').scrollHeight;

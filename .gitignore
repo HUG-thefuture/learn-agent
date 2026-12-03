@@ -14,6 +14,13 @@ data/logs/
 # 本机状态（通道画像/实例登记/探测结果，不入库）
 data/memory/llm_channels.json
 data/gateway_probe.json
+# 知识库索引与训练报告：由本机训练生成，含本机绝对路径，不入库
+data/knowledge/index.json
+data/knowledge/train_report.json
+# 学习进度与复习记录：本机学习状态
+data/progress.json
+data/review/
+
 
 # 模型与大文件
 models/
