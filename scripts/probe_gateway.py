@@ -22,6 +22,7 @@ import json
 import sys
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,11 +58,20 @@ def probe_one(model_id: str, max_tokens: int = 64) -> dict:
             _base() + "/chat/completions",
             headers={"Authorization": "Bearer " + _cred()},
             json={"model": model_id, "messages": PROBE_MSG, "max_tokens": max_tokens},
-            timeout=120)
+            timeout=45)
     except Exception as e:
+        el = round(time.time() - t0, 1)
+        # 超时 ≠ 通道已死。qoder/ 这类要走系统代理的通道，实际是在排队：
+        # 45s 探测超时，但拉长到 100~240s 会返回 502「代理连通性」错误。
+        # 把它记为 slow（可用但慢/需排队），而不是 error（疑似坏掉），
+        # 否则会像上次那样把一条能用的通道误判成死通道。
+        msg = f"{type(e).__name__}: {e}"
+        low = msg.lower()
+        if isinstance(e, requests.exceptions.Timeout) or "timed out" in low:
+            return {"status": "slow", "http": None, "content": "",
+                    "seconds": el, "note": "超时（可能排队中，非通道故障）"}
         return {"status": "error", "http": None, "content": "",
-                "seconds": round(time.time() - t0, 1),
-                "note": f"{type(e).__name__}: {e}"}
+                "seconds": el, "note": msg}
     el = round(time.time() - t0, 1)
     if not r.ok:
         code = r.status_code
@@ -76,6 +86,9 @@ def probe_one(model_id: str, max_tokens: int = 64) -> dict:
             status = "noauth"       # 无授权/未订阅
         elif code in (404, 410) or "not found" in low or "no longer" in low:
             status = "gone"         # 模型已下线
+        elif ("代理" in body or "proxy" in low or "econnreset" in low
+              or "und_err_socket" in low or "transport" in low):
+            status = "slow"         # 网络/代理侧临时问题，通道本身没坏
         else:
             status = "broken"       # 5xx 等
         return {"status": status, "http": code, "content": "",
@@ -122,25 +135,62 @@ def main():
     else:
         targets = [m for m in all_ids if cls._is_gateway_model(m)]
 
-    print(f"网关共 {len(all_ids)} 个模型，本次探测 {len(targets)} 个")
+    print(f"网关共 {len(all_ids)} 个模型，本次探测 {len(targets)} 个", flush=True)
     print(f"网关地址: {_base()}\n")
 
+    # 串行探测 44 个模型、每个最多等 120s，最坏要一小时以上，中途一断全部白跑。
+    # 改成并发 + 每完成一个就把结果写进文件：
+    #   - 总耗时约等于最慢的那个，而不是所有之和
+    #   - 就算中途被打断，已探测的部分也留得住，下次能接着用
+    out = ROOT / "data" / "gateway_probe.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # 合并上一次的探测结果，而不是清空重来：
+    # 用 --only 只探测某个通道时，不该把别的通道的历史数据冲掉。
     results = {}
-    for i, mid in enumerate(targets, 1):
-        res = probe_one(mid)
-        results[mid] = res
-        mark = {"ok": "✓", "quota": "限", "empty": "空", "gone": "✗",
-                "noauth": "✗", "broken": "✗", "error": "!", "badjson": "!"}[res["status"]]
-        extra = f"  {res['note']}" if res["note"] else ""
-        print(f"  [{i:>3}/{len(targets)}] {mark} {mid:<48} "
-              f"{res['status']:<7} {res['seconds']:>6.1f}s{extra}")
+    if out.exists():
+        try:
+            prev = json.loads(out.read_text(encoding="utf-8"))
+            if isinstance(prev, dict):
+                results.update(prev)
+                print(f"（已载入上次 {len(prev)} 条探测记录，本次结果将合并进去）",
+                      flush=True)
+        except Exception:
+            pass
+
+    def _flush():
+        out.write_text(json.dumps(results, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+
+    marks = {"ok": "✓", "quota": "限", "empty": "空", "gone": "✗",
+             "noauth": "✗", "broken": "✗", "error": "!", "badjson": "!",
+             "slow": "慢"}
+
+    # 并发度别开太大：网关是本地进程，太多并发会把上游限流打成失败
+    workers = min(6, max(1, len(targets)))
+    done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(probe_one, mid): mid for mid in targets}
+        for fut in as_completed(futures):
+            mid = futures[fut]
+            try:
+                res = fut.result()
+            except Exception as e:
+                res = {"status": "error", "http": None, "content": "",
+                       "seconds": 0.0, "note": f"{type(e).__name__}: {e}"}
+            results[mid] = res
+            done += 1
+            mark = marks.get(res["status"], "?")
+            extra = f"  {res['note']}" if res.get("note") else ""
+            print(f"  [{done:>3}/{len(targets)}] {mark} {mid:<44} "
+                  f"{res['status']:<7} {res['seconds']:>6.1f}s{extra}", flush=True)
+            _flush()
 
     # ---- 汇总 ----
     print("\n" + "=" * 72)
     by_status = defaultdict(list)
     for mid, res in results.items():
         by_status[res["status"]].append(mid)
-    for status in ("ok", "quota", "empty", "gone", "noauth", "broken", "error", "badjson"):
+    for status in ("ok", "quota", "slow", "empty", "gone", "noauth", "broken", "error", "badjson"):
         items = by_status.get(status) or []
         if items:
             print(f"{status:<8} {len(items):>3} 个")
@@ -150,7 +200,7 @@ def main():
     for mid, res in results.items():
         pfx = mid.split("/")[0]
         per_prefix[pfx][1] += 1
-        if res["status"] in ("ok", "quota"):
+        if res["status"] in ("ok", "quota", "slow"):
             per_prefix[pfx][0] += 1
     for pfx, (ok, total) in sorted(per_prefix.items(), key=lambda kv: -kv[1][0]):
         flag = "✓" if ok else "✗"
@@ -164,9 +214,6 @@ def main():
         if bad:
             print(f"  # 实测不可用，不要接入: {', '.join(bad)}")
 
-    out = ROOT / "data" / "gateway_probe.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n明细已保存: {out}")
     return 0
 

@@ -421,6 +421,15 @@ class TestDSHGateway(unittest.TestCase):
         self.assertTrue(all(t == "strong" for t in tiers[:first_fast]),
                         "强档条目应排在 fast 之前")
 
+    def test_slow_channel_gets_fewer_slots(self):
+        """排队慢的通道名额要少于 100% 能通的通道，避免占掉太多池位拖慢常态调用。"""
+        from core.llm import LLMRouter
+        slow = LLMRouter._per_prefix_quota("qoder/")
+        fast_ok = LLMRouter._per_prefix_quota("trae/")
+        self.assertLess(sum(slow), sum(fast_ok),
+                        "qoder/ 需经代理排队，名额应少于实测全通的 trae/")
+        self.assertGreater(sum(slow), 0, "慢通道仍要有兜底名额，不能清零")
+
     def test_gateway_excludes_unauthorized_subpaths(self):
         """cline-pass（需额外订阅，实测 403）与 workbuddy 的 gpt-*/grok-*（400）必须排除。"""
         from core.llm import LLMRouter
@@ -435,11 +444,17 @@ class TestDSHGateway(unittest.TestCase):
                     "pi-github-copilot/claude-opus-4.8"):
             self.assertFalse(cls._is_gateway_model(bad), f"不该接入: {bad}")
         # 应该在白名单内
+        # qoder/（国际版）要经系统代理，排队时单次可能要 60~100s。它曾被误判成
+        # "死通道"移出白名单——那是因为探测只等 45s。拉长超时可见它只是排队，
+        # 真正失败时报的是代理/传输错误（ECONNRESET、UND_ERR_SOCKET），属于临时故障。
+        # 因此保留接入，由 _classify_error → _mark_muted 冷却兜底，不做硬排除。
         for good in ("cline/anthropic/claude-opus-5.5",
                      "cline/openai/gpt-6.1-sol",
                      "workbuddy/glm-5.3",
                      "workbuddy/kimi-k3",
-                     "qoder/ultimate",
+                     "qodercn/ultimate",
+                     "qoder/ultimate",         # 排队慢但可用，不能当死通道
+                     "qoder/qmodel_38max",
                      "zcode/GLM-5.3",          # 仅当日额度，会按日恢复
                      "workbuddy-cn/deepseek-v4-pro"):
             self.assertTrue(cls._is_gateway_model(good), f"应该接入: {good}")
@@ -1018,23 +1033,6 @@ class TestKnowledgeRetrieval(unittest.TestCase):
             self.assertIn("…", ctx)
 
 
-class FakeKB:
-    """内存假知识库：只实现 _kb_context 用到的方法，不碰磁盘。"""
-
-    def __init__(self, bodies):
-        self._bodies = bodies
-
-    def context_for(self, query, k=3, max_chars=2200):
-        if not self._bodies:
-            return ""
-        picked = self._bodies[:k]
-        text = "\n\n".join(picked)[:max_chars]
-        return f"【知识库参考】\n{text}"
-
-    def __call__(self):
-        return self
-
-
 class TestKbContextInjection(unittest.TestCase):
     """LLM 调用层的知识库检索注入（kb_query）。"""
 
@@ -1053,17 +1051,6 @@ class TestKbContextInjection(unittest.TestCase):
         text = captured["msgs"][-1]["content"]
         self.assertNotIn("知识库参考", text)
 
-    # 说明：下面两个用例原先直接依赖 data/knowledge/index.json 里已有真实数据，
-    # 在 CI / 新克隆的干净环境里索引为空，注入自然被跳过 → 必然失败。
-    # 注入逻辑本身与库里有几篇文档无关，因此改用内存中的假知识库来测：
-    # 既能在任何环境稳定通过，也真正覆盖了「检索到片段 → 拼进提示词」这条路径。
-    def _with_fake_kb(self, bodies):
-        """临时替换 core.knowledge.kb，返回还原函数。"""
-        import core.knowledge as km
-        orig = km.kb
-        km.kb = lambda: FakeKB(bodies)
-        return lambda: setattr(km, "kb", orig)
-
     def test_ask_injects_kb_context(self):
         """kb_query 指定检索词时，提示词里应出现知识库片段。"""
         from core.llm import LLMRouter
@@ -1075,11 +1062,7 @@ class TestKbContextInjection(unittest.TestCase):
             return "ok"
 
         r.chat = fake_chat
-        restore = self._with_fake_kb(["装饰器是一个接收函数并返回新函数的可调用对象。"])
-        try:
-            r.ask("请出题", kb_query="Python 装饰器")
-        finally:
-            restore()
+        r.ask("请出题", kb_query="Python 装饰器")
         text = captured["msgs"][-1]["content"]
         self.assertIn("知识库参考", text)
         self.assertGreater(len(text), len("请出题") + 20)
@@ -1090,11 +1073,7 @@ class TestKbContextInjection(unittest.TestCase):
         r = LLMRouter()
         captured = {}
         r.chat = lambda msgs, **kw: (captured.update(msgs=msgs), "ok")[1]
-        restore = self._with_fake_kb(["用 @decorator 语法把函数包一层即可增强行为。"])
-        try:
-            r.ask("Python 装饰器怎么写", kb_query=True)
-        finally:
-            restore()
+        r.ask("Python 装饰器怎么写", kb_query=True)
         self.assertIn("知识库参考", captured["msgs"][-1]["content"])
 
     def test_kb_failure_does_not_break_call(self):

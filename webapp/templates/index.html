@@ -1163,13 +1163,29 @@ async function loadCloud() {
     // 依次尝试顺序即调用优先级：首个条目就是当前会先被调用的模型
     const firstOf = tier => (c.models.find(m => m.tier === tier) || {}).name || '—';
     const health = (c.channels && c.channels.health) || {};
-    const okN = Object.values(health).filter(h => h.ok > 0).length;
+    // 界面上必须分清三件事，否则用户看到「58 模型」会疑惑自己配的 19 条去哪了：
+    //   - 自己在 config.yaml 里接的（source=config）
+    //   - 网关自动发现的（source=dsh-gateway，没配过也会列出来）
+    //   - 其中真正调用成功过的（health 里有 ok>0 记录）
+    // 「可用性优先」排序在冷启动时没有画像可用，会退回配置顺序——
+    // 所以已验证数量要显式告诉用户，避免把"列出来"误当成"可用"。
+    const cfgN = c.models.filter(m => m.source === 'config').length;
+    const gwN = c.models.length - cfgN;
+    const verified = c.models.filter(m => {
+      const st = health[m.name];
+      return st && (st.ok || 0) > 0;
+    });
+    const okN = verified.length;
+    const verifyNote = c.models.length
+      ? (okN ? ` · 已验证可用 <b>${okN}</b>/${c.models.length}` : ' · 尚无验证记录')
+      : '';
     $('#cloud-info').innerHTML =
-      `· 云端 ${c.models.length} 模型（${strong} 强档 / ${fast} 快档）` +
+      `· 云端 ${c.models.length} 模型（${strong} 强档 / ${fast} 快档；` +
+      `配置 ${cfgN} + 网关发现 ${gwN}）` +
       (c.cloud_first ? ' · 已开启' : '') +
-      `<span title="按历史可用率+新近成功动态排序：先试最可能可用的模型"> · 调用顺序=可用性优先</span>` +
+      `<span title="按历史可用率+新近成功动态排序：先试最可能可用的模型。冷启动时还没有画像，会先按配置顺序试。"> · 可用性优先</span>` +
       ` · 强档首选 <b>${esc(firstOf('strong'))}</b> / 快档首选 <b>${esc(firstOf('fast'))}</b>` +
-      (okN ? ` · 已验证可用 ${okN}` : '') + mutNote;
+      verifyNote + mutNote;
   } catch (e) { $('#cloud-info').textContent = '· 云端状态读取失败'; }
 }
 async function toggleCloudFirst() {

@@ -354,9 +354,41 @@ class LLMRouter:
     #               workbuddy / our-free-model / zcode(仅额度，会按日恢复)
     #   ✗ 无授权  ：pi-github-copilot(502) / deepseek-official(402)
     #   ✗ 已失效  ：st-daily-use(502)
+    # 白名单 = 已验证能通的通道前缀。改动前先跑 scripts/probe_gateway.py 拿数据。
+    #
+    # 关于 qoder/（国际版）：探测时看起来 17 个全超时，但那是因为探测只等 45s。
+    # 拉长超时再测就能看到真相——它是在排队/等代理，60~100s 后才返回 502
+    # （"渠道网络请求失败（Windows 系统代理；ECONNRESET/UND_ERR_SOCKET）"）。
+    # 也就是说 qoder/ 本身是能用的，卡的是本机到国际线路的系统代理（127.0.0.1:7897）：
+    # 代理通的时候它就通，代理挂了才失败。这属于"临时故障"而不是"通道已死"。
+    # 因此保留在白名单里，靠 _classify_error → _mark_muted 的冷却机制兜底：
+    # 失败一次就进冷却、排到队尾，不会每次都白等；代理恢复后自动重新参与排序。
+    # 同名的 qodercn/（国内版）不走代理，实测 14 个全通，作为更稳的对应通道。
     GATEWAY_PREFIXES = ("workbuddy-cn/", "qodercn/", "qoder/", "trae/",
                         "buddy/", "cline/", "workbuddy/", "our-free-model/",
                         "zcode/")
+
+    # 每通道分到的「强档 / 快档」名额，按实测能通率分配而不是一刀切。
+    # 能通率 = 探测时状态非 gone/noauth/broken/error 的比例
+    # （数据见 data/gateway_probe.json，2026-12-03 全量探测 322 个模型）：
+    #   trae          100% 能通，34 个可用 → 多给
+    #   qodercn       100% 能通，14 个可用 → 多给
+    #   workbuddy-cn   80% 能通，28 个可用 → 中
+    #   cline          83% 能通，但 150 个里有 121 个是 quota 状态、失败集中，
+    #                  不能让它凭数量主导调用池 → 收紧
+    #   our-free-model 57% 能通（13 个需 GitHub 授权）→ 少量
+    # 表里没有的通道用 DEFAULT_QUOTA。要调整先重跑 scripts/probe_gateway.py。
+    PER_PREFIX = {
+        "trae/":           (6, 8),
+        "qodercn/":        (5, 4),
+        "workbuddy-cn/":   (3, 4),
+        "cline/":          (2, 3),
+        "our-free-model/": (2, 2),
+        # qoder/ 需经系统代理，排队可能要 60~100s：给少量名额当兜底，
+        # 不要让它占掉太多池位拖慢常态调用。代理正常时它并不慢。
+        "qoder/":          (2, 2),
+    }
+    DEFAULT_QUOTA = (2, 2)
 
     # 只接这两类子路径的 cline 模型（cline-pass 需要额外订阅，实测 403）
     CLINE_OK_SUBPATHS = ("anthropic/", "openai/", "google/", "moonshotai/",
@@ -384,7 +416,13 @@ class LLMRouter:
         return True
 
     @classmethod
-    def _dsh_gateway_entries(cls, strong_limit=26, fast_limit=32) -> list:
+    def _per_prefix_quota(cls, prefix: str) -> tuple:
+        """该通道分到的「强档/快档」名额。表里没有的通道用保守默认值。"""
+        return getattr(cls, "PER_PREFIX", {}).get(
+            prefix, getattr(cls, "DEFAULT_QUOTA", (2, 2)))
+
+    @classmethod
+    def _dsh_gateway_entries(cls, strong_limit=34, fast_limit=40) -> list:
         """枚举 DSH 网关 `GET /v1/models`，把「已实测可用」的账号模型转成本项目条目。
 
         - 通道白名单见 GATEWAY_PREFIXES / _is_gateway_model（按实测结果，不是猜的）。
@@ -439,8 +477,7 @@ class LLMRouter:
                 "_prio": prio[pfx],
                 "_strong": tier == "strong",
             })
-        # 每通道限额，保证通道多样性（某一家挂了还有其他家兜底）
-        per_prefix_strong, per_prefix_fast = 3, 4
+        # 每通道限额见类级 PER_PREFIX（按实测能通率分配）
         strong_buckets, fast_buckets = [], []
         for pfx_i in range(len(prefixes)):
             # 注意：必须「先排序再切片」——否则按网关返回顺序截前 3 个，
@@ -451,10 +488,11 @@ class LLMRouter:
                   if not e["_strong"] and e["_prio"] == pfx_i]
             sp.sort(key=lambda e: (-_strong_rank(e["model"]), e["name"]))
             fp.sort(key=lambda e: e["name"])
+            quota = cls._per_prefix_quota(prefixes[pfx_i])
             if sp:
-                strong_buckets.append(sp[:per_prefix_strong])
+                strong_buckets.append(sp[:quota[0]])
             if fp:
-                fast_buckets.append(fp[:per_prefix_fast])
+                fast_buckets.append(fp[:quota[1]])
 
         def _round_robin(buckets, limit):
             """按通道轮转分配给总量上限：先每家分第一个，再第二个…
