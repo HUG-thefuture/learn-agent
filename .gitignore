@@ -20,6 +20,9 @@ data/knowledge/train_report.json
 # 学习进度与复习记录：本机学习状态
 data/progress.json
 data/review/
+# 测试过程中生成的临时课程文件（语言名带"不存在"等占位）
+data/memory/curriculum_*.json
+
 
 
 # 模型与大文件

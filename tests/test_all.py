@@ -1018,6 +1018,23 @@ class TestKnowledgeRetrieval(unittest.TestCase):
             self.assertIn("…", ctx)
 
 
+class FakeKB:
+    """内存假知识库：只实现 _kb_context 用到的方法，不碰磁盘。"""
+
+    def __init__(self, bodies):
+        self._bodies = bodies
+
+    def context_for(self, query, k=3, max_chars=2200):
+        if not self._bodies:
+            return ""
+        picked = self._bodies[:k]
+        text = "\n\n".join(picked)[:max_chars]
+        return f"【知识库参考】\n{text}"
+
+    def __call__(self):
+        return self
+
+
 class TestKbContextInjection(unittest.TestCase):
     """LLM 调用层的知识库检索注入（kb_query）。"""
 
@@ -1036,6 +1053,17 @@ class TestKbContextInjection(unittest.TestCase):
         text = captured["msgs"][-1]["content"]
         self.assertNotIn("知识库参考", text)
 
+    # 说明：下面两个用例原先直接依赖 data/knowledge/index.json 里已有真实数据，
+    # 在 CI / 新克隆的干净环境里索引为空，注入自然被跳过 → 必然失败。
+    # 注入逻辑本身与库里有几篇文档无关，因此改用内存中的假知识库来测：
+    # 既能在任何环境稳定通过，也真正覆盖了「检索到片段 → 拼进提示词」这条路径。
+    def _with_fake_kb(self, bodies):
+        """临时替换 core.knowledge.kb，返回还原函数。"""
+        import core.knowledge as km
+        orig = km.kb
+        km.kb = lambda: FakeKB(bodies)
+        return lambda: setattr(km, "kb", orig)
+
     def test_ask_injects_kb_context(self):
         """kb_query 指定检索词时，提示词里应出现知识库片段。"""
         from core.llm import LLMRouter
@@ -1047,7 +1075,11 @@ class TestKbContextInjection(unittest.TestCase):
             return "ok"
 
         r.chat = fake_chat
-        r.ask("请出题", kb_query="Python 装饰器")
+        restore = self._with_fake_kb(["装饰器是一个接收函数并返回新函数的可调用对象。"])
+        try:
+            r.ask("请出题", kb_query="Python 装饰器")
+        finally:
+            restore()
         text = captured["msgs"][-1]["content"]
         self.assertIn("知识库参考", text)
         self.assertGreater(len(text), len("请出题") + 20)
@@ -1058,7 +1090,11 @@ class TestKbContextInjection(unittest.TestCase):
         r = LLMRouter()
         captured = {}
         r.chat = lambda msgs, **kw: (captured.update(msgs=msgs), "ok")[1]
-        r.ask("Python 装饰器怎么写", kb_query=True)
+        restore = self._with_fake_kb(["用 @decorator 语法把函数包一层即可增强行为。"])
+        try:
+            r.ask("Python 装饰器怎么写", kb_query=True)
+        finally:
+            restore()
         self.assertIn("知识库参考", captured["msgs"][-1]["content"])
 
     def test_kb_failure_does_not_break_call(self):
