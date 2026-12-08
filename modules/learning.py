@@ -654,16 +654,35 @@ Markdown 表格（函数/方法 | 签名 | 用途 | 最小示例），至少 25 
                 self._load_progress().get(lang, {}).get("learned", [])[-2:] or ["基础"])
         learned_str = "、".join(self._load_progress().get(lang, {}).get("learned", [])[-10:]) or "（零基础起步）"
         _p(f"出题中：{focus}（fast 档，约 1-2 分钟）…")
+        # 按语言给出对应的代码风格与禁用输入方式（沙箱无标准输入）
+        _lang = (lang or "python").strip().lower()
+        _style = {
+            "python": ("用 # TODO 注释标出待补全处；末尾用 print() 输出",
+                       "input()"),
+            "javascript": ("用 // TODO 注释标出待补全处；末尾用 console.log() 输出",
+                           "readline / prompt()"),
+            "typescript": ("用 // TODO 注释标出待补全处；末尾用 console.log() 输出；"
+                           "为变量标注类型", "readline / prompt()"),
+            "java": ("用 // TODO 注释标出待补全处；写成 public class Main 且含 "
+                     "public static void main；末尾用 System.out.println() 输出",
+                     "Scanner / System.in"),
+            "shell": ("用 # TODO 注释标出待补全处；末尾用 echo 输出", "read"),
+        }.get(_lang, ("用注释标出待补全处；末尾输出结果", "标准输入"))
+        _cmt, _banned = _style
+
         prompt = f"""为「{c['name']}」出一份实操练习（考察主题：{focus}）。学员已学：{learned_str}。
 
 出 3-4 题，由浅入深。每题字段：
 - title：一句话标题
 - task：题目要求（2-4 句，说清输入/处理/输出，并给一个示例输入输出）
-- starter：完整可运行的起步代码（需要的变量/函数全部定义好；用 # TODO 标出学员要补全的位置；
-  末尾必须有打印输出的调用，运行后能看到结果）
+- starter：完整可运行的起步代码（{_cmt}；需要的变量/函数全部定义好）
 - expects：运行正确实现后，输出中应出现的关键行（1-2 行短句/数值，不要整段大输出）
 
-硬性要求：只用已学知识；所有代码完整可运行，禁止占位/省略；禁止使用 input()（沙箱无标准输入），一律用给定的示例数据变量；expects 必须与 starter 补全后的真实输出一致；expects 用字符串数组。
+硬性要求：
+- 语言必须是「{c['name']}」，不要用其它语言的语法
+- 只用已学知识；所有代码完整可运行，禁止占位/省略
+- 禁止使用 {_banned}（沙箱无标准输入），一律用给定的示例数据变量
+- expects 必须与 starter 补全后的真实输出一致；expects 用字符串数组
 只输出一个 JSON 对象：{{"topic": "...", "items": [{{...}}, ...]}}，不要任何其他文字。"""
         data, err = self._llm_json_or(prompt, "practice",
                                       kb_query=f"{c['name']} {focus}")
@@ -672,7 +691,7 @@ Markdown 表格（函数/方法 | 签名 | 用途 | 最小示例），至少 25 
         items = (data or {}).get("items") or []
         # 校验并自愈：过滤掉 starter 缺失/不能运行/判据不一致的坏题，
         # 避免模型生成「起步代码本身就跑不起来」的练习直接推给学员。
-        items = self._validate_practice_items(items)
+        items = self._validate_practice_items(items, lang)
         if not items:
             return {"ok": False, "summary": "出题结果无效（无有效题目），请重试"}
         out_dir = data_dir() / "practice"
@@ -690,37 +709,113 @@ Markdown 表格（函数/方法 | 签名 | 用途 | 最小示例），至少 25 
     def _norm_out(s: str) -> str:
         return re.sub(r"\s+", "", s or "")
 
-    @staticmethod
-    def _validate_practice_items(items: list) -> list:
+    # 各语言的"沙箱禁用输入"写法：判题沙箱无标准输入，一律禁止
+    _NO_INPUT_PATTERNS = {
+        "python": ("input(",),
+        "javascript": ("readline", "prompt("),
+        "java": ("Scanner", "System.in"),
+        "shell": ("read ",),
+    }
+
+    @classmethod
+    def _syntax_ok(cls, starter: str, lang: str) -> bool:
+        """按语言做基础语法校验。
+
+        之前不分语言一律 ast.parse()，导致 JavaScript/Java 题目全被当成
+        "语法错误"丢弃 —— 用户选非 Python 语言出题会得到"出题结果无效"。
+        这里只对 Python 做真正的语法解析；其它语言做括号配平这类
+        足以挡掉明显残缺的轻校验（不做完整语法树，避免引入各语言解析器依赖）。
+        """
+        lang = (lang or "python").strip().lower()
+        if lang == "python":
+            import ast
+            try:
+                ast.parse(starter)
+                return True
+            except SyntaxError:
+                return False
+        # 非 Python：括号配平 + 关键结构存在性
+        pairs = {")": "(", "]": "[", "}": "{"}
+        stack = []
+        in_str = None
+        prev = ""
+        for ch in starter:
+            if in_str:
+                if ch == in_str and prev != "\\":
+                    in_str = None
+            elif ch in "\"'`":
+                in_str = ch
+            elif ch in "([{":
+                stack.append(ch)
+            elif ch in pairs:
+                if not stack or stack[-1] != pairs[ch]:
+                    return False
+                stack.pop()
+            prev = ch
+        if stack:
+            return False
+        # 各语言的"可执行入口"要求：Java 必须有类声明（否则无法编译），
+        # JS/Shell 有输出或声明痕迹即可。
+        if lang == "java":
+            # 必须有 class（或 record/interface/enum 类型声明）+ main 方法
+            import re as _re
+            if not _re.search(r"\b(class|interface|enum|record)\s+\w+", starter):
+                return False
+            if "main" not in starter:
+                return False
+            return True
+        need = {
+            "javascript": ("function", "=>", "console.", "const ", "let ", "var "),
+            "shell": ("echo", "printf", "=", "for ", "if "),
+        }.get(lang)
+        if need and not any(k in starter for k in need):
+            return False
+        return True
+
+    @classmethod
+    def _validate_practice_items(cls, items: list, lang: str = "python") -> list:
         """校验练习条目，剔除明显不可上手的坏题：
         - title/starter 缺失
-        - starter 含 input()（沙箱无标准输入）
-        - starter 语法错误（学员连骨架都跑不起来）
+        - starter 用了该语言被沙箱禁止的输入方式
+        - starter 语法/结构明显残缺
         注意：不要求骨架「运行即输出正确判据」——TODO 骨架本就要学员补全后才出结果。
         """
-        import ast
         good = []
+        banned = cls._NO_INPUT_PATTERNS.get((lang or "python").lower(), ("input(",))
         for it in items:
             if not isinstance(it, dict):
                 continue
             if not it.get("title") or not it.get("starter"):
                 continue
             starter = str(it.get("starter") or "")
-            if "input(" in starter:
+            if any(b in starter for b in banned):
                 continue
-            try:
-                ast.parse(starter)
-            except SyntaxError:
+            if not cls._syntax_ok(starter, lang):
                 continue
             good.append(it)
         return good
 
-    def judge_practice(self, code: str, expects) -> dict:
-        """沙箱运行学员代码，按 expects 关键行判题（空白不敏感）。"""
-        if "input(" in code:
-            return {"ok": False, "output": "", "error": "练习沙箱不支持 input()：请把输入改成代码里的固定示例数据再运行判题", "missing": []}
-        from core.codecheck import run_python_code
-        r = run_python_code(code)
+    def judge_practice(self, code: str, expects, lang: str = "python") -> dict:
+        """沙箱运行学员代码，按 expects 关键行判题（空白不敏感）。
+
+        lang 决定用哪个语言的解释器执行：之前无论选什么语言都拿 Python 跑，
+        导致 JavaScript/Java 练习判题必然失败。
+        """
+        lang = (lang or "python").strip().lower()
+        from core.codecheck import run_code, missing_runtime_hint
+        # 该语言的禁用输入方式
+        banned = self._NO_INPUT_PATTERNS.get(lang, ("input(",))
+        for b in banned:
+            if b in code:
+                return {"ok": False, "output": "",
+                        "error": f"练习沙箱不支持 {b.strip('()')}："
+                                 f"请把输入改成代码里的固定示例数据再运行判题",
+                        "missing": []}
+        # 运行时缺失时给出明确指引，而不是含糊的失败
+        hint = missing_runtime_hint(lang)
+        if hint:
+            return {"ok": False, "output": "", "error": hint, "missing": []}
+        r = run_code(code, lang)
         out_n = self._norm_out(r.get("output"))
         if isinstance(expects, str):
             expects = [expects]

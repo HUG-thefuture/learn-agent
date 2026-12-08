@@ -195,6 +195,22 @@ def api_kb_stats():
     return jsonify(kb_docs=len(kb().docs))
 
 
+@app.get("/api/langs")
+def api_langs():
+    """各语言的执行能力：前端据此决定"可选语言 / 提示安装"。
+
+    available=false 的语言仍可出题学习（读代码、看思路），
+    但代码运行/判题会给出明确的安装指引，而不是静默失败。
+    """
+    from core.codecheck import available_langs, LANG_SPECS
+    st = available_langs()
+    return jsonify(langs=[
+        {"key": k, "label": v["label"], "available": v["available"],
+         "install": v["install"]}
+        for k, v in st.items()
+    ], runnable=[k for k, v in st.items() if v["available"]])
+
+
 @app.get("/api/courses")
 def api_courses():
     """学习课程目录树：按阶段分组，标注每课是否已学、有没有已生成的教程文件。
@@ -511,10 +527,12 @@ def api_practice_judge():
     body = request.get_json(force=True, silent=True) or {}
     code = body.get("code") or ""
     expects = body.get("expects") or []
+    # lang 决定用哪个解释器执行：不传则按 Python（保持旧调用方兼容）
+    lang = (body.get("lang") or "python").strip().lower()
     if not code.strip():
         return jsonify(error="代码为空"), 400
     try:
-        r = LearningModule().judge_practice(code, expects)
+        r = LearningModule().judge_practice(code, expects, lang)
     except Exception as e:
         return jsonify(error=f"判题异常: {e}"), 500
     return jsonify(r)
@@ -676,18 +694,23 @@ def api_review():
 
 @app.post("/api/run")
 def api_run():
-    """学习实操：运行用户编辑后的任意 Python 代码（沙箱子进程 + 超时），返回 stdout。"""
-    from core.codecheck import run_python_code
+    """学习实操：运行用户编辑的代码（沙箱子进程 + 超时），返回 stdout。
+
+    支持多语言：body.lang 指定（默认 python）。缺运行时时 error 里带
+    明确的安装指引，而不是含糊的失败。
+    """
+    from core.codecheck import run_code
     body = request.get_json(force=True, silent=True) or {}
     code = body.get("code") or ""
+    lang = (body.get("lang") or "python").strip().lower()
     if not code.strip():
         return jsonify(error="代码为空"), 400
     try:
-        r = run_python_code(code)
+        r = run_code(code, lang)
     except Exception as e:
         return jsonify(error=f"运行异常: {e}"), 500
     return jsonify(ok=r.get("ok"), output=r.get("output", ""),
-                   error=r.get("error"))
+                   error=r.get("error"), lang=lang)
 
 
 @app.post("/api/explain")

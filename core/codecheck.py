@@ -226,3 +226,230 @@ def full_check(code: str, lang: str = "python") -> list:
     if not issues:
         issues = static_issues(code, lang)
     return issues
+
+
+# ---------------- 多语言执行 ----------------
+# 为什么需要：原先只有 run_python_code()，练习判题与代码运行全走 Python。
+# 用户选 JavaScript / Java 出题后，判题阶段拿 Python 去跑必然失败；
+# 更糟的是出题校验器用 ast.parse() 检查 JS 代码，会把题目全部过滤掉，
+# 表现为"出题结果无效"。
+#
+# 本机实测可用：python（自带）、node、javac+java、dotnet。
+# 缺运行时的语言由 available_langs() 如实报告，UI 据此提示安装，
+# 绝不静默失败让用户对着报错猜。
+
+LANG_SPECS = {
+    "python":     {"label": "Python",      "exe": None,    "install": "Python 3.8+（本项目自带）"},
+    "javascript": {"label": "JavaScript",  "exe": "node",  "install": "Node.js 18+（https://nodejs.org）"},
+    "typescript": {"label": "TypeScript",  "exe": "node",  "ts": True,
+                   "install": "Node.js + `npm i -g ts-node`"},
+    "java":       {"label": "Java",        "exe": "javac", "install": "JDK 17+（https://adoptium.net）"},
+    "csharp":     {"label": "C#",          "exe": "dotnet", "install": ".NET SDK 8+"},
+    "shell":      {"label": "Shell/Bash",  "exe": "bash",  "install": "Git Bash 或 WSL（Windows）"},
+}
+
+
+def available_langs() -> dict:
+    """探测本机实际可执行的语言：{key: {label, available, install, exe}}。"""
+    import shutil
+    out = {}
+    for key, spec in LANG_SPECS.items():
+        if key == "python":
+            out[key] = {"label": spec["label"], "available": True,
+                        "install": spec["install"], "exe": "python"}
+            continue
+        found = shutil.which(spec["exe"]) if spec.get("exe") else None
+        if spec.get("ts") and found:
+            # TypeScript 还要 ts-node / tsx 之一
+            found = found if (shutil.which("ts-node") or shutil.which("tsx")) else None
+        out[key] = {"label": spec["label"], "available": bool(found),
+                    "install": spec["install"], "exe": spec.get("exe") or "python"}
+    return out
+
+
+def available_runnable_langs() -> list:
+    """当前本机真正能跑的语言 key。"""
+    return [k for k, v in available_langs().items() if v["available"]]
+
+
+def missing_runtime_hint(lang: str) -> str:
+    """缺运行时时给用户的指引；语言可用则返回空串。"""
+    spec = LANG_SPECS.get(lang)
+    if not spec:
+        return ("暂不支持该语言的代码执行，当前支持："
+                + "、".join(LANG_SPECS[k]["label"] for k in LANG_SPECS))
+    if available_langs().get(lang, {}).get("available"):
+        return ""
+    return f"运行 {spec['label']} 代码需要：{spec['install']}"
+
+
+def _wrap_java(code: str, workdir, timeout: int) -> dict:
+    """Java：JDK 11+ 支持 java Foo.java 单文件直接运行（免手写 javac）。
+
+    练习代码通常是含 main 的完整文件；若是顶层脚本风格，自动包进 Main 类。
+    """
+    import re as _re
+    src = code
+    if "static void main" not in src and "class" not in src:
+        body = "\n".join("        " + ln for ln in src.splitlines())
+        src = ("public class Main {\n"
+               "    public static void main(String[] args) {\n"
+               + body + "\n    }\n}\n")
+    m = _re.search(r"(?:public\s+)?class\s+(\w+)", src)
+    cls = m.group(1) if m else "Main"
+    f = workdir / (cls + ".java")
+    f.write_text(src, encoding="utf-8")
+    env = dict(os.environ)
+    env["JAVA_TOOL_OPTIONS"] = "-Dfile.encoding=UTF-8"
+    try:
+        r = subprocess.run(["java", str(f)], capture_output=True,
+                           timeout=timeout, env=env, cwd=str(workdir))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "", "error": f"执行超时(>{timeout}s)"}
+    out = (r.stdout or b"").decode("utf-8", errors="replace")
+    err = (r.stderr or b"").decode("utf-8", errors="replace")
+    # JVM 启动提示不算用户输出
+    err_lines = [ln for ln in err.splitlines()
+                 if ln.strip() and "JAVA_TOOL_OPTIONS" not in ln and "Picked up" not in ln]
+    return {"ok": r.returncode == 0,
+            "output": (out + (("\n[stderr] " + "\n".join(err_lines)) if err_lines else ""))[-4000:],
+            "error": None if r.returncode == 0 else "\n".join(err_lines)[-1500:]}
+
+
+def _wrap_node(code: str, workdir, timeout: int, ts: bool = False) -> dict:
+    """JavaScript / TypeScript。"""
+    import shutil as _sh
+    ext = ".ts" if ts else ".js"
+    f = workdir / ("main" + ext)
+    f.write_text(code, encoding="utf-8")
+    if ts:
+        runner = "ts-node" if _sh.which("ts-node") else ("tsx" if _sh.which("tsx") else None)
+        if not runner:
+            return {"ok": False, "output": "",
+                    "error": "运行 TypeScript 需要 ts-node：npm i -g ts-node"}
+        cmd = [runner, str(f)]
+    else:
+        cmd = ["node", str(f)]
+    env = dict(os.environ)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, env=env, cwd=str(workdir))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "", "error": f"执行超时(>{timeout}s)"}
+    out = (r.stdout or b"").decode("utf-8", errors="replace")
+    err = (r.stderr or b"").decode("utf-8", errors="replace")
+    return {"ok": r.returncode == 0,
+            "output": (out + (("\n[stderr] " + err) if err.strip() else ""))[-4000:],
+            "error": None if r.returncode == 0 else err[-1500:]}
+
+
+def _find_real_bash():
+    """找一个真能用的 bash。
+
+    Windows 上 shutil.which("bash") 常命中 C:\\Windows\\System32\\bash.exe，
+    那是 WSL 入口；WSL 未装时它输出 UTF-16 报错，判题会拿到乱码。
+    所以优先 Git Bash，并对候选逐个做"能否真跑"校验。
+    """
+    import shutil, os
+    from pathlib import Path as _P
+    candidates = []
+    for prog in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
+                 os.environ.get("LOCALAPPDATA")):
+        if not prog:
+            continue
+        candidates += [
+            str(_P(prog) / "Git" / "bin" / "bash.exe"),
+            str(_P(prog) / "Git" / "usr" / "bin" / "bash.exe"),
+        ]
+    which = shutil.which("bash")
+    if which:
+        candidates.append(which)
+    for c in candidates:
+        if not c or not _P(c).exists():
+            continue
+        # 跳过 WSL 入口（System32 下的 bash.exe 基本都指向 WSL）
+        if "system32" in c.lower() or "syswow64" in c.lower():
+            continue
+        try:
+            r = subprocess.run([c, "-c", "echo ok"], capture_output=True, timeout=8)
+            txt = (r.stdout or b"").decode("utf-8", errors="replace").strip()
+            if r.returncode == 0 and txt == "ok":
+                return c
+        except Exception:
+            continue
+    return None
+
+
+def _decode_smart(b: bytes) -> str:
+    """UTF-8 / UTF-16 双路解码：WSL 与部分工具输出 UTF-16LE。"""
+    if not b:
+        return ""
+    try:
+        s = b.decode("utf-8")
+        # UTF-16LE 的 ASCII 文本解码成 UTF-8 后常带大量 \x00
+        if s.count("\x00") > len(s) * 0.2:
+            raise UnicodeDecodeError("utf-8", b, 0, 1, "looks like utf-16")
+        return s
+    except Exception:
+        try:
+            return b.decode("utf-16", errors="replace")
+        except Exception:
+            return b.decode("utf-8", errors="replace")
+
+
+def _wrap_shell(code: str, workdir, timeout: int) -> dict:
+    bash = _find_real_bash()
+    if not bash:
+        return {"ok": False, "output": "",
+                "error": "运行 Shell 需要可用的 bash：Windows 上请安装 Git Bash"
+                         "（https://git-scm.com）或启用 WSL"}
+    f = workdir / "main.sh"
+    f.write_text(code, encoding="utf-8")
+    try:
+        r = subprocess.run([bash, str(f)], capture_output=True, timeout=timeout,
+                           cwd=str(workdir))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "", "error": f"执行超时(>{timeout}s)"}
+    out = _decode_smart(r.stdout or b"")
+    err = _decode_smart(r.stderr or b"")
+    return {"ok": r.returncode == 0,
+            "output": (out + (("\n[stderr] " + err) if err.strip() else ""))[-4000:],
+            "error": None if r.returncode == 0 else err[-1500:]}
+
+
+def run_code(code: str, lang: str = "python", timeout: int = None) -> dict:
+    """按语言执行代码，统一返回 {ok, output, error}。
+
+    缺运行时时 error 里带明确的安装指引，而不是含糊的失败。
+    """
+    lang = (lang or "python").strip().lower()
+    tc = cfg()["testing"]
+    timeout = timeout or tc["timeout"]
+
+    if lang == "python":
+        return run_python_code(code, timeout=timeout)
+
+    spec = LANG_SPECS.get(lang)
+    if not spec:
+        return {"ok": False, "output": "",
+                "error": "暂不支持该语言的代码执行，当前支持："
+                         + "、".join(LANG_SPECS[k]["label"] for k in LANG_SPECS)}
+
+    if not available_langs().get(lang, {}).get("available"):
+        return {"ok": False, "output": "", "error": missing_runtime_hint(lang)}
+
+    # ignore_cleanup_errors：Windows 上子进程（尤其 bash）退出后文件句柄
+    # 释放有延迟，rmtree 抢在前面会抛 PermissionError，导致判题接口 500。
+    # 清理失败不影响执行结果，临时目录交给系统回收即可。
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        wd = Path(d)
+        if lang == "java":
+            return _wrap_java(code, wd, timeout)
+        if lang in ("javascript", "typescript"):
+            return _wrap_node(code, wd, timeout, ts=(lang == "typescript"))
+        if lang == "shell":
+            return _wrap_shell(code, wd, timeout)
+        if lang == "csharp":
+            return {"ok": False, "output": "",
+                    "error": "C# 执行需要创建临时 .NET 工程，当前版本尚未支持；"
+                             "可先用 Python / JavaScript / Java 练习"}
+        return {"ok": False, "output": "", "error": f"未实现 {lang} 的执行器"}

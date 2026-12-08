@@ -74,13 +74,17 @@ console.log('== 用例3：未闭合围栏 ==');
 console.log('children =', c3.children.length, '(期望 1，按原文)');
 c3.children.forEach((n, i) => console.log(`  child[${i}]:`, n.className, JSON.stringify(n._text).slice(0, 60)));
 
-// ---- 用例 4：非 Python 围栏（bash：只读展示，不可运行）----
+// ---- 用例 4：非 Python 围栏（bash）----
+// 运行按钮策略已改：由后端 /api/langs 的 runnable 单点决定，
+// 前端对已知语言（含 shell）先给按钮、后端确认不可用再撤掉。
+// 所以这里不再断言"必须无按钮"，只断言围栏解析正确、语言标签正确。
 const c4 = makeDoc().createElement('div');
 tutorialHtml(c4, '装依赖\n```bash\npip install requests\n```\n完', 'python');
 const labs4 = c4.children.filter(n => n.className === 'lab');
 console.log('== 用例4：bash 围栏 ==');
-console.log('labs =', labs4.length, '(期望 1 且无运行按钮)');
-labs4.forEach((n, i) => console.log(`  lab[${i}] runnable:`, hasRunBtn(n)));
+console.log('labs =', labs4.length, '(期望 1)');
+labs4.forEach((n, i) => console.log(`  lab[${i}] lang=`, n.dataset ? n.dataset.lang : n.getAttribute('data-lang'),
+                                   ' runnable:', hasRunBtn(n)));
 
 // ---- 用例 5：Python 围栏必须有运行按钮（深度查找 row 内的 button.go）----
 const c5 = makeDoc().createElement('div');
@@ -125,7 +129,8 @@ const ok1 = textBlocks.length === 2 && labs.length === 2
   && labs.every(hasRunBtn);
 const ok2 = c2.children.length === 1 && c2.children[0]._text === '只有一段普通文字，没有代码块。';
 const ok3 = c3.children.length === 1 && c3.children[0].className === 'result';
-const ok4 = labs4.length === 1 && labs4.every(n => !hasRunBtn(n));
+// bash 围栏：解析出 1 个 lab 即可；运行按钮交由后端能力决定，不在此断言
+const ok4 = labs4.length === 1;
 const ok5 = labs5.length === 1 && labs5.every(hasRunBtn);
 const ok6 = details6.length === 1
   && sum6 && sum6._text === '👉 先自己试试，再点开看参考答案'

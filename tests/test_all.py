@@ -1536,6 +1536,200 @@ class TestWebExplainAndCourses(unittest.TestCase):
         self.assertIn("_forceExplain", body, '应提供"重新生成"的显式入口')
 
 
+class TestMultiLangExecution(unittest.TestCase):
+    """多语言代码执行：出题校验、判题分发、运行时缺失提示。
+
+    回归背景：原先只有 run_python_code()，练习判题与代码运行全走 Python。
+    用户选 JavaScript / Java 出题后，判题拿 Python 跑必然失败；更糟的是
+    出题校验器用 ast.parse() 检查 JS 代码，会把题目全部过滤掉，
+    表现为"出题结果无效"。
+    """
+
+    # ---- 运行器 ----
+    def test_available_langs_reports_capability(self):
+        """能力探测必须如实报告，缺运行时的语言不能谎称可用。"""
+        from core.codecheck import available_langs
+        st = available_langs()
+        self.assertIn("python", st)
+        self.assertTrue(st["python"]["available"], "Python 应当始终可用")
+        for key, v in st.items():
+            self.assertIn("available", v, f"{key} 缺 available 字段")
+            self.assertIn("install", v, f"{key} 缺安装指引")
+
+    def test_run_python_still_works(self):
+        """回归：多语言改造不能破坏原有 Python 执行。"""
+        from core.codecheck import run_code
+        r = run_code("print(6*7)", "python")
+        self.assertTrue(r["ok"])
+        self.assertIn("42", r["output"])
+
+    def test_run_unknown_language_gives_guidance(self):
+        """不支持的语言要给出明确指引，而不是含糊失败。"""
+        from core.codecheck import run_code
+        r = run_code("puts 1", "ruby")
+        self.assertFalse(r["ok"])
+        self.assertIn("暂不支持", r["error"] or "")
+
+    def test_run_missing_runtime_gives_install_hint(self):
+        """缺运行时的语言，error 里必须带安装指引。"""
+        from core.codecheck import run_code, available_langs
+        st = available_langs()
+        # 找一个"不可用且非未知"的语言来验证提示路径
+        missing = [k for k, v in st.items()
+                   if not v["available"] and k not in ("python",)]
+        if not missing:
+            self.skipTest("本机所有语言运行时齐备，跳过缺运行时用例")
+        lang = missing[0]
+        r = run_code("echo test", lang)
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["error"], "缺运行时应给出错误说明")
+
+    def test_run_code_accepts_lang_param(self):
+        """run_code 必须认识 lang 参数（旧接口 run_python_code 仍保留）。"""
+        from core.codecheck import run_code
+        # 非法语言走"暂不支持"分支，证明参数被读取而非忽略
+        r = run_code("x", "definitely-not-a-lang")
+        self.assertFalse(r["ok"])
+        self.assertIn("暂不支持", r["error"] or "")
+
+    # ---- 出题校验器 ----
+    def test_validator_accepts_non_python(self):
+        """核心回归：JavaScript / Java 题目必须能通过校验。
+
+        修复前用 ast.parse() 检查所有语言，JS 代码必然 SyntaxError，
+        题目全被丢弃 → 用户选 JS 出题得到"出题结果无效"。
+        """
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        js = [{'title': 't', 'starter': 'function f(){return 1;}console.log(f());',
+               'expects': ['1']}]
+        self.assertEqual(len(lm._validate_practice_items(js, "javascript")), 1,
+                         "JavaScript 题目应通过校验")
+        java = [{'title': 't',
+                 'starter': 'public class Main{public static void main(String[] a){'
+                            'System.out.println(1);}}',
+                 'expects': ['1']}]
+        self.assertEqual(len(lm._validate_practice_items(java, "java")), 1,
+                         "Java 题目应通过校验")
+
+    def test_validator_still_rejects_broken_python(self):
+        """回归：Python 的语法校验不能因为多语言改造而失效。"""
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        bad = [{'title': 't', 'starter': 'def f(:', 'expects': ['1']}]
+        self.assertEqual(len(lm._validate_practice_items(bad, "python")), 0)
+
+    def test_validator_rejects_unbalanced_brackets(self):
+        """非 Python 语言做括号配平校验，残缺代码应被拒。"""
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        bad = [{'title': 't', 'starter': 'function f(){ return 1', 'expects': ['1']}]
+        self.assertEqual(len(lm._validate_practice_items(bad, "javascript")), 0)
+
+    def test_validator_requires_java_class_and_main(self):
+        """Java 代码必须有类声明与 main，裸片段应被拒。"""
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        no_class = [{'title': 't', 'starter': 'System.out.println(1)', 'expects': ['1']}]
+        self.assertEqual(len(lm._validate_practice_items(no_class, "java")), 0)
+        no_main = [{'title': 't', 'starter': 'public class Main{int x=1;}', 'expects': ['1']}]
+        self.assertEqual(len(lm._validate_practice_items(no_main, "java")), 0)
+
+    def test_validator_bans_stdin_per_language(self):
+        """各语言的"标准输入"写法都要被拦（沙箱无 stdin）。"""
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        cases = [
+            ("python", 'x = input("输入")'),
+            ("javascript", 'const r = require("readline")'),
+            ("java", 'Scanner sc = new Scanner(System.in)'),
+        ]
+        for lang, code in cases:
+            items = [{'title': 't', 'starter': code, 'expects': ['1']}]
+            self.assertEqual(
+                len(lm._validate_practice_items(items, lang)), 0,
+                f"{lang} 的标准输入写法应被拦截: {code}")
+
+    def test_validator_defaults_to_python(self):
+        """不传 lang 时按 Python 处理（兼容旧调用方）。"""
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        items = [{'title': 't', 'starter': 'print(1)', 'expects': ['1']}]
+        self.assertEqual(len(lm._validate_practice_items(items)), 1)
+
+    # ---- 判题分发 ----
+    def test_judge_practice_accepts_lang(self):
+        """judge_practice 必须接收 lang 参数并按语言执行。"""
+        import inspect
+        from modules.learning import LearningModule
+        sig = inspect.signature(LearningModule.judge_practice)
+        self.assertIn("lang", sig.parameters,
+                      "judge_practice 需要 lang 参数才能多语言判题")
+
+    def test_judge_practice_missing_runtime_hint(self):
+        """缺运行时的语言，判题要给出安装指引而不是静默失败。"""
+        from core.codecheck import available_langs
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        st = available_langs()
+        missing = [k for k, v in st.items() if not v["available"]]
+        if not missing:
+            self.skipTest("本机运行时齐备，跳过")
+        r = lm.judge_practice("echo hi", ["hi"], missing[0])
+        self.assertFalse(r["ok"])
+        self.assertTrue(r.get("error"), "应给出错误说明")
+
+    def test_judge_practice_bans_stdin(self):
+        """判题阶段也要拦标准输入（与出题校验一致）。"""
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        r = lm.judge_practice('x = input("输入")', ["1"], "python")
+        self.assertFalse(r["ok"])
+        self.assertIn("沙箱不支持", r.get("error") or "")
+
+    # ---- Web 接口 ----
+    def test_langs_endpoint(self):
+        """/api/langs 要返回能力清单，供前端决定可选语言。"""
+        from webapp.app import app
+        c = app.test_client()
+        d = c.get("/api/langs").get_json()
+        self.assertIn("langs", d)
+        self.assertIn("runnable", d)
+        keys = {x["key"] for x in d["langs"]}
+        self.assertIn("python", keys)
+        self.assertIn("javascript", keys)
+        for x in d["langs"]:
+            self.assertIn("available", x)
+            self.assertIn("install", x)
+
+    def test_run_endpoint_accepts_lang(self):
+        """/api/run 支持 lang 参数。"""
+        from webapp.app import app
+        c = app.test_client()
+        r = c.post("/api/run", json={"code": "print(1+1)", "lang": "python"})
+        d = r.get_json()
+        self.assertTrue(d.get("ok"))
+        self.assertIn("2", d.get("output") or "")
+
+    def test_run_endpoint_unknown_lang(self):
+        """/api/run 对不支持的语言给出指引。"""
+        from webapp.app import app
+        c = app.test_client()
+        d = c.post("/api/run", json={"code": "x", "lang": "nope"}).get_json()
+        self.assertFalse(d.get("ok"))
+        self.assertIn("暂不支持", d.get("error") or "")
+
+    def test_judge_endpoint_passes_lang(self):
+        """/api/practice/judge 把 lang 透传给判题器。"""
+        from webapp.app import app
+        c = app.test_client()
+        # 用不支持的语言验证 lang 确实被读取（否则会以 python 执行而不报错）
+        d = c.post("/api/practice/judge",
+                   json={"code": "puts 1", "expects": ["1"], "lang": "ruby"}).get_json()
+        self.assertFalse(d.get("ok"))
+        self.assertIn("暂不支持", d.get("error") or "")
+
+
 class TestLauncherHelpers(unittest.TestCase):
     """启动器判定逻辑（不真的起服务）。"""
 

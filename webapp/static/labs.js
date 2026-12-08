@@ -82,20 +82,65 @@ function attachTabKey(ta) {
   return ta;
 }
 
+// 语言别名归一：教程里可能写 py / python3 / JS / TS 等
+function normLang(l) {
+  var s = String(l || "python").trim().toLowerCase();
+  var map = {
+    "py": "python", "python3": "python", "python": "python",
+    "js": "javascript", "node": "javascript", "javascript": "javascript",
+    "ts": "typescript", "typescript": "typescript",
+    "java": "java", "sh": "shell", "bash": "shell", "shell": "shell",
+    "c#": "csharp", "csharp": "csharp", "cs": "csharp",
+  };
+  return map[s] || s;
+}
+// 后端能执行的语言（/api/langs 的 runnable）；未知语言不给运行按钮，
+// 免得点了报"暂不支持"——直接不显示比报错友好。
+var _runnableLangs = null;
+function ensureRunnableLangs(cb) {
+  if (_runnableLangs) { cb(_runnableLangs); return; }
+  // fetch 可能同步抛错（如测试环境里相对 URL 无法解析），
+  // Promise 的 .catch 抓不到，所以整段包 try/catch。
+  var p;
+  try {
+    p = fetch("/api/langs");
+  } catch (e) {
+    _runnableLangs = ["python"];
+    cb(_runnableLangs);
+    return;
+  }
+  p.then(function (r) { return r.json(); }).then(function (d) {
+    _runnableLangs = d.runnable || [];
+    cb(_runnableLangs);
+  }).catch(function () {
+    _runnableLangs = ["python"];
+    cb(_runnableLangs);
+  });
+}
+
 function codeLab(src, lang) {
   var id = "lab" + (++_runSeq);
-  var py = !lang || /^(py|python|python3)$/i.test(lang);
+  var nl = normLang(lang);
   var lines = src.split("\n").length;
   var rows = Math.min(18, Math.max(4, lines));
   var d = document.createElement("div");
   d.className = "lab";
+  // dataset 在极简 DOM 环境（测试 mock）里可能不存在，用属性兜底
+  if (d.dataset) d.dataset.lang = nl;
+  else d.setAttribute("data-lang", nl);
   var bar = document.createElement("div");
   bar.className = "row";
   var tag = document.createElement("span");
   tag.className = "pill";
-  tag.textContent = lang || "python";
+  tag.textContent = nl;
   bar.appendChild(tag);
-  if (py) {
+  // 运行按钮：不在此硬编码"哪些语言能跑"，交给后端 /api/langs 的 runnable
+  // 单点决定。这里只做两件事：
+  //   1) 常见语言先给按钮（避免等网络），后端说不可用再撤掉
+  //   2) 完全未知的语言不给按钮 —— 点了只会得到"暂不支持"，不如不显示
+  var KNOWN = { python: 1, javascript: 1, typescript: 1, java: 1, shell: 1, csharp: 1 };
+  var canRun = !!KNOWN[nl];
+  if (canRun) {
     var btn = document.createElement("button");
     btn.className = "go";
     btn.textContent = "▶ 运行";
@@ -105,6 +150,16 @@ function codeLab(src, lang) {
     st.className = "stat";
     st.id = id + "-st";
     bar.appendChild(st);
+    // 异步校正：后端说这个语言其实跑不了，就把按钮换成提示
+    ensureRunnableLangs(function (runnable) {
+      if (runnable.indexOf(nl) >= 0) return;
+      btn.style.display = "none";
+      var tip = document.createElement("span");
+      tip.className = "stat";
+      tip.style.color = "#e9a23b";
+      tip.textContent = "（此语言暂不可运行）";
+      bar.appendChild(tip);
+    });
   }
   d.appendChild(bar);
   var ta = document.createElement("textarea");
@@ -134,13 +189,17 @@ async function runLab(id) {
   var out = document.getElementById(id + "-out");
   var st = document.getElementById(id + "-st");
   if (!ta || !out || !st) return;
+  var host = ta.closest ? ta.closest(".lab") : null;
+  // dataset / data-lang 双路读取，兼容无 dataset 的环境
+  var lang = (host && ((host.dataset && host.dataset.lang)
+             || host.getAttribute && host.getAttribute("data-lang"))) || "python";
   st.innerHTML = "<span class=\"st-running\">运行中…</span>";
   out.style.display = "none";
   try {
     var resp = await fetch("/api/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: ta.value })
+      body: JSON.stringify({ code: ta.value, lang: lang })
     });
     var r = await resp.json();
     var text = r.output || "";
@@ -493,6 +552,19 @@ function buildPracticeItem(jobId, idx, it, lang, topic) {
   return box;
 }
 
+// 判题结果里若带"需要安装 X / 暂不支持"的提示，用醒目样式呈现，
+// 避免用户把环境问题误当成自己代码写错了。
+function showRuntimeHint(el, msg) {
+  if (!el || !msg) return;
+  el.innerHTML = "";
+  var box = document.createElement("div");
+  box.style.cssText = "background:#fdf3e3;border:1px solid #f5e2c4;color:#8a6a12;" +
+    "border-radius:10px;padding:10px 14px;font-size:13px;line-height:1.6;";
+  box.textContent = "\u26a0 " + msg;
+  el.appendChild(box);
+  el.style.display = "";
+}
+
 async function judgePracticeItem(jobId, idx, it, taId) {
   var ta = document.getElementById(taId);
   var out = document.getElementById(taId + "-out");
@@ -507,6 +579,13 @@ async function judgePracticeItem(jobId, idx, it, taId) {
       body: JSON.stringify({ code: ta.value, expects: it.expects || [] })
     });
     var r = await resp.json();
+    // 环境问题（缺运行时/语言不支持）用醒目提示，不混进普通输出，
+    // 免得用户把"没装 Node"误当成自己代码写错了。
+    if (r.error && /需要|暂不支持|尚未支持/.test(r.error)) {
+      showRuntimeHint(out, r.error);
+      st.innerHTML = "<span class=\"bad\">✗ 环境未就绪</span>";
+      return;
+    }
     out.textContent = (r.output || r.error || "") || "(无输出)";
     out.style.display = "";
     // 记到作答状态里：通过与否、尝试次数、当前代码
