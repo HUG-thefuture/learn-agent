@@ -91,6 +91,9 @@ function normLang(l) {
     "ts": "typescript", "typescript": "typescript",
     "java": "java", "sh": "shell", "bash": "shell", "shell": "shell",
     "c#": "csharp", "csharp": "csharp", "cs": "csharp",
+    "go": "go", "golang": "go",
+    "rust": "rust", "rs": "rust",
+    "c": "c", "cpp": "cpp", "c++": "cpp", "cxx": "cpp",
   };
   return map[s] || s;
 }
@@ -138,7 +141,8 @@ function codeLab(src, lang) {
   // 单点决定。这里只做两件事：
   //   1) 常见语言先给按钮（避免等网络），后端说不可用再撤掉
   //   2) 完全未知的语言不给按钮 —— 点了只会得到"暂不支持"，不如不显示
-  var KNOWN = { python: 1, javascript: 1, typescript: 1, java: 1, shell: 1, csharp: 1 };
+  var KNOWN = { python: 1, javascript: 1, typescript: 1, java: 1,
+               shell: 1, csharp: 1, go: 1, rust: 1, c: 1, cpp: 1 };
   var canRun = !!KNOWN[nl];
   if (canRun) {
     var btn = document.createElement("button");

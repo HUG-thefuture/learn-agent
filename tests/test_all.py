@@ -1687,6 +1687,122 @@ class TestMultiLangExecution(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertIn("沙箱不支持", r.get("error") or "")
 
+    # ---- 补充语言：C# / Go / Rust / C / C++ ----
+    def test_csharp_actually_runs(self):
+        """C# 必须真能跑：上一版探测说可用、执行器却返回"暂未支持"，自相矛盾。"""
+        from core.codecheck import run_code, available_langs
+        if not available_langs()["csharp"]["available"]:
+            self.skipTest("本机无 .NET SDK")
+        code = ('using System;\nclass Program {\n'
+                '  static void Main() {\n'
+                '    Console.WriteLine("CS-OK");\n'
+                '    int s = 0; for (int i = 1; i <= 5; i++) s += i;\n'
+                '    Console.WriteLine("sum=" + s);\n  }\n}')
+        r = run_code(code, "csharp")
+        self.assertTrue(r["ok"], f"C# 执行失败: {r.get('error')}")
+        self.assertIn("CS-OK", r["output"])
+        self.assertIn("sum=15", r["output"])
+
+    def test_csharp_compile_error_is_readable(self):
+        """编译错误要给出具体错误码，不能只有一句"生成失败"。
+
+        dotnet 把真正的编译错误（CSxxxx）写在 stdout，stderr 往往只有
+        "生成失败"。之前只呈现 stderr，用户看不到错在哪。
+        """
+        from core.codecheck import run_code, available_langs
+        if not available_langs()["csharp"]["available"]:
+            self.skipTest("本机无 .NET SDK")
+        r = run_code('class Program { static void Main() { Console.WriteLine(unclosed; } }',
+                     "csharp")
+        self.assertFalse(r["ok"])
+        err = r.get("error") or ""
+        self.assertTrue("CS" in err or "error" in err.lower(),
+                        f"错误信息应含具体错误码，实际: {err[:200]}")
+
+    def test_csharp_top_level_statements(self):
+        """顶层语句（不写 class/Main）也应能跑：ImplicitUsings + 顶层语句支持。"""
+        from core.codecheck import run_code, available_langs
+        if not available_langs()["csharp"]["available"]:
+            self.skipTest("本机无 .NET SDK")
+        r = run_code('Console.WriteLine("top-level");', "csharp")
+        self.assertTrue(r["ok"], f"顶层语句执行失败: {r.get('error')}")
+        self.assertIn("top-level", r["output"])
+
+    def test_compiled_langs_require_entry_point(self):
+        """Go/Rust/C/C++/C# 缺入口结构时应被校验器拒绝。
+
+        这些语言没有"入口"根本编译不过，放行只会让学员拿到跑不起来的骨架。
+        """
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        bad = [
+            ("go", "fmt.Println(1)"),
+            ("rust", "println!(1);"),
+            ("c", "printf(1);"),
+            ("cpp", "std::cout << 1;"),
+            ("csharp", "Console.WriteLine(1)"),
+        ]
+        for lang, code in bad:
+            items = [{"title": "t", "starter": code, "expects": ["1"]}]
+            self.assertEqual(
+                len(lm._validate_practice_items(items, lang)), 0,
+                f"{lang} 缺入口结构应被拒: {code}")
+
+    def test_compiled_langs_accept_valid_skeleton(self):
+        """结构完整的骨架应通过校验。"""
+        from modules.learning import LearningModule
+        lm = LearningModule()
+        good = [
+            ("go", 'package main\nimport "fmt"\nfunc main() { fmt.Println(1) }'),
+            ("rust", "fn main() { println!(1); }"),
+            ("c", "#include <stdio.h>\nint main() { printf(1); return 0; }"),
+            ("cpp", "#include <iostream>\nint main() { std::cout << 1; return 0; }"),
+            ("csharp", "using System;\nclass Program { static void Main() "
+                       "{ Console.WriteLine(1); } }"),
+        ]
+        for lang, code in good:
+            items = [{"title": "t", "starter": code, "expects": ["1"]}]
+            self.assertEqual(
+                len(lm._validate_practice_items(items, lang)), 1,
+                f"{lang} 完整骨架应通过: {code}")
+
+    def test_missing_toolchain_gives_install_hint(self):
+        """缺工具链的语言（Go/Rust/C/C++）必须给安装指引。"""
+        from core.codecheck import run_code, available_langs
+        for lang in ("go", "rust", "c", "cpp"):
+            st = available_langs().get(lang)
+            if st is None:
+                continue
+            if st["available"]:
+                continue    # 本机装了就不测这条
+            r = run_code("int main(){return 0;}", lang)
+            self.assertFalse(r["ok"])
+            self.assertIn("需要", r.get("error") or "",
+                          f"{lang} 缺工具链应给出安装指引")
+
+    def test_langs_endpoint_includes_new_languages(self):
+        """/api/langs 要包含新补的语言。"""
+        from webapp.app import app
+        c = app.test_client()
+        d = c.get("/api/langs").get_json()
+        keys = {x["key"] for x in d["langs"]}
+        for k in ("csharp", "go", "rust", "c", "cpp"):
+            self.assertIn(k, keys, f"/api/langs 缺 {k}")
+
+    def test_csharp_lang_passthrough_via_api(self):
+        """/api/run 的 lang=csharp 要真的走到 C# 执行器。"""
+        from webapp.app import app
+        from core.codecheck import available_langs
+        c = app.test_client()
+        if not available_langs()["csharp"]["available"]:
+            self.skipTest("本机无 .NET SDK")
+        d = c.post("/api/run", json={
+            "code": 'using System;\nclass Program { static void Main() '
+                    '{ Console.WriteLine("API-CS"); } }',
+            "lang": "csharp"}).get_json()
+        self.assertTrue(d.get("ok"), f"C# via API 失败: {d.get('error')}")
+        self.assertIn("API-CS", d.get("output") or "")
+
     # ---- Web 接口 ----
     def test_langs_endpoint(self):
         """/api/langs 要返回能力清单，供前端决定可选语言。"""

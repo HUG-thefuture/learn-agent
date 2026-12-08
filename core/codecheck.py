@@ -244,8 +244,14 @@ LANG_SPECS = {
     "typescript": {"label": "TypeScript",  "exe": "node",  "ts": True,
                    "install": "Node.js + `npm i -g ts-node`"},
     "java":       {"label": "Java",        "exe": "javac", "install": "JDK 17+（https://adoptium.net）"},
-    "csharp":     {"label": "C#",          "exe": "dotnet", "install": ".NET SDK 8+"},
+    "csharp":     {"label": "C#",          "exe": "dotnet", "install": ".NET SDK 8+（https://dotnet.microsoft.com/download）"},
     "shell":      {"label": "Shell/Bash",  "exe": "bash",  "install": "Git Bash 或 WSL（Windows）"},
+    # 以下为常见补充语言：本机无工具链时 available_langs 会如实报告不可用，
+    # 并给出安装指引；有了工具链即自动可用，无需改代码。
+    "go":         {"label": "Go",          "exe": "go",    "install": "Go 1.21+（https://go.dev/dl/）"},
+    "rust":       {"label": "Rust",        "exe": "rustc", "install": "Rustup（https://rustup.rs）"},
+    "c":          {"label": "C",           "exe": "gcc",   "install": "MinGW-w64 / GCC 或 Visual Studio Build Tools"},
+    "cpp":        {"label": "C++",         "exe": "g++",   "install": "MinGW-w64 / G++ 或 Visual Studio Build Tools"},
 }
 
 
@@ -416,6 +422,141 @@ def _wrap_shell(code: str, workdir, timeout: int) -> dict:
             "error": None if r.returncode == 0 else err[-1500:]}
 
 
+# ---- C#：dotnet run 配合最小工程模板（实测约 4 秒）----
+_CSHARP_PROJ = """<Project Sdk=\"Microsoft.NET.Sdk\">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>app</AssemblyName>
+  </PropertyGroup>
+</Project>
+"""
+
+
+def _wrap_csharp(code: str, workdir, timeout: int) -> dict:
+    """C#：写 Program.cs + 最小 csproj，用 dotnet run 执行。
+
+    注意：dotnet run 首次会还原依赖，比其它语言慢（实测约 4 秒）。
+    源码若未显式 using System，靠 ImplicitUsings 补上（模板已开启）。
+    """
+    (workdir / "Program.cs").write_text(code, encoding="utf-8")
+    (workdir / "app.csproj").write_text(_CSHARP_PROJ, encoding="utf-8")
+    env = dict(os.environ)
+    env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+    env["DOTNET_NOLOGO"] = "1"
+    try:
+        r = subprocess.run(["dotnet", "run", "--nologo", "-v", "q"],
+                           capture_output=True, timeout=timeout, env=env,
+                           cwd=str(workdir))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "", "error": f"执行超时(>{timeout}s)"}
+    out = (r.stdout or b"").decode("utf-8", errors="replace")
+    err = (r.stderr or b"").decode("utf-8", errors="replace")
+    # dotnet 的构建噪声不进用户输出
+    noise = ("Determining projects", "Restoring", "warning NU",
+             "Microsoft (R) .NET", "耗时", "已用时间")
+    def _clean(text):
+        return [ln for ln in text.splitlines()
+                if ln.strip() and not any(n in ln for n in noise)]
+
+    if r.returncode == 0:
+        return {"ok": True, "output": out[-4000:], "error": None}
+
+    # 失败时：dotnet 把真正的编译错误（CSxxxx）写在 stdout 的构建输出里，
+    # stderr 往往只有一句"生成失败"。两边都要看，否则用户看不到错在哪。
+    diag = _clean(out) + _clean(err)
+    # 优先挑出带错误码的行，放最前面，便于定位
+    import re as _re
+    errs = [ln for ln in diag if _re.search(r"\b(error|CS\d{4})\b", ln)]
+    others = [ln for ln in diag if ln not in errs]
+    ordered = (errs + others)[:12]
+    return {"ok": False, "output": "",
+            "error": ("\n".join(ordered) or "编译/运行失败")[-1800:]}
+
+
+# ---- Go ----
+def _wrap_go(code: str, workdir, timeout: int) -> dict:
+    """Go：go run main.go（自动补 package main 骨架）。"""
+    import re as _re
+    src = code
+    if "package " not in src:
+        body = "\n".join("\t" + ln for ln in src.splitlines())
+        src = ("package main\n\nimport \"fmt\"\n\nfunc main() {\n"
+               + body + "\n}\n")
+    f = workdir / "main.go"
+    f.write_text(src, encoding="utf-8")
+    (workdir / "go.mod").write_text("module app\n\ngo 1.21\n", encoding="utf-8")
+    try:
+        r = subprocess.run(["go", "run", "main.go"], capture_output=True,
+                           timeout=timeout, cwd=str(workdir))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "", "error": f"执行超时(>{timeout}s)"}
+    out = (r.stdout or b"").decode("utf-8", errors="replace")
+    err = (r.stderr or b"").decode("utf-8", errors="replace")
+    return {"ok": r.returncode == 0,
+            "output": (out + (("\n[错误] " + err) if err.strip() else ""))[-4000:],
+            "error": None if r.returncode == 0 else err[-1500:]}
+
+
+# ---- Rust ----
+def _wrap_rust(code: str, workdir, timeout: int) -> dict:
+    """Rust：rustc 编译后运行（自动补 fn main 骨架）。"""
+    src = code
+    if "fn main" not in src:
+        body = "\n".join("    " + ln for ln in src.splitlines())
+        src = "fn main() {\n" + body + "\n}\n"
+    f = workdir / "main.rs"
+    f.write_text(src, encoding="utf-8")
+    exe = workdir / "main.exe"
+    try:
+        c = subprocess.run(["rustc", str(f), "-o", str(exe)], capture_output=True,
+                           timeout=timeout, cwd=str(workdir))
+        if c.returncode != 0:
+            err = (c.stderr or b"").decode("utf-8", errors="replace")
+            return {"ok": False, "output": "", "error": err[-1500:]}
+        r = subprocess.run([str(exe)], capture_output=True, timeout=timeout,
+                           cwd=str(workdir))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "", "error": f"执行超时(>{timeout}s)"}
+    out = (r.stdout or b"").decode("utf-8", errors="replace")
+    err = (r.stderr or b"").decode("utf-8", errors="replace")
+    return {"ok": r.returncode == 0,
+            "output": (out + (("\n[错误] " + err) if err.strip() else ""))[-4000:],
+            "error": None if r.returncode == 0 else err[-1500:]}
+
+
+# ---- C / C++ ----
+def _wrap_c(code: str, workdir, timeout: int, cpp: bool = False) -> dict:
+    """C / C++：gcc/g++ 编译后运行（自动补 main 骨架）。"""
+    name = "g++" if cpp else "gcc"
+    ext = ".cpp" if cpp else ".c"
+    src = code
+    if "int main" not in src:
+        body = "\n".join("    " + ln for ln in src.splitlines())
+        head = '#include <iostream>\nusing namespace std;\n\n' if cpp else '#include <stdio.h>\n\n'
+        src = head + "int main() {\n" + body + "\n    return 0;\n}\n"
+    f = workdir / ("main" + ext)
+    f.write_text(src, encoding="utf-8")
+    exe = workdir / ("main.exe" if os.name == "nt" else "main")
+    try:
+        c = subprocess.run([name, str(f), "-o", str(exe), "-std=c++17" if cpp else "-std=c11"],
+                           capture_output=True, timeout=timeout, cwd=str(workdir))
+        if c.returncode != 0:
+            err = (c.stderr or b"").decode("utf-8", errors="replace")
+            return {"ok": False, "output": "", "error": err[-1500:]}
+        r = subprocess.run([str(exe)], capture_output=True, timeout=timeout,
+                           cwd=str(workdir))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": "", "error": f"执行超时(>{timeout}s)"}
+    out = (r.stdout or b"").decode("utf-8", errors="replace")
+    err = (r.stderr or b"").decode("utf-8", errors="replace")
+    return {"ok": r.returncode == 0,
+            "output": (out + (("\n[错误] " + err) if err.strip() else ""))[-4000:],
+            "error": None if r.returncode == 0 else err[-1500:]}
+
+
 def run_code(code: str, lang: str = "python", timeout: int = None) -> dict:
     """按语言执行代码，统一返回 {ok, output, error}。
 
@@ -449,7 +590,11 @@ def run_code(code: str, lang: str = "python", timeout: int = None) -> dict:
         if lang == "shell":
             return _wrap_shell(code, wd, timeout)
         if lang == "csharp":
-            return {"ok": False, "output": "",
-                    "error": "C# 执行需要创建临时 .NET 工程，当前版本尚未支持；"
-                             "可先用 Python / JavaScript / Java 练习"}
+            return _wrap_csharp(code, wd, timeout)
+        if lang == "go":
+            return _wrap_go(code, wd, timeout)
+        if lang == "rust":
+            return _wrap_rust(code, wd, timeout)
+        if lang in ("c", "cpp"):
+            return _wrap_c(code, wd, timeout, cpp=(lang == "cpp"))
         return {"ok": False, "output": "", "error": f"未实现 {lang} 的执行器"}

@@ -667,6 +667,19 @@ Markdown 表格（函数/方法 | 签名 | 用途 | 最小示例），至少 25 
                      "public static void main；末尾用 System.out.println() 输出",
                      "Scanner / System.in"),
             "shell": ("用 # TODO 注释标出待补全处；末尾用 echo 输出", "read"),
+            "csharp": ("用 // TODO 注释标出待补全处；写成 class Program 且含 "
+                       "static void Main；末尾用 Console.WriteLine() 输出",
+                       "Console.ReadLine()"),
+            "go": ("用 // TODO 注释标出待补全处；写成 package main 且含 "
+                   "func main()；末尾用 fmt.Println() 输出（记得 import \"fmt\"）",
+                   "bufio / os.Stdin"),
+            "rust": ("用 // TODO 注释标出待补全处；写成 fn main()；"
+                     "末尾用 println!() 输出", "io::stdin()"),
+            "c": ("用 /* TODO */ 注释标出待补全处；需要 include 头文件就写全；"
+                  "写成 int main() 且末尾用 printf() 输出", "scanf()"),
+            "cpp": ("用 // TODO 注释标出待补全处；写成 int main()；"
+                    "末尾用 std::cout 输出（记得 #include <iostream>）",
+                    "std::cin"),
         }.get(_lang, ("用注释标出待补全处；末尾输出结果", "标准输入"))
         _cmt, _banned = _style
 
@@ -762,6 +775,26 @@ Markdown 表格（函数/方法 | 签名 | 用途 | 最小示例），至少 25 
             if not _re.search(r"\b(class|interface|enum|record)\s+\w+", starter):
                 return False
             if "main" not in starter:
+                return False
+            return True
+        # 其余语言：要求"可编译入口"存在，否则骨架根本跑不起来
+        import re as _re
+        if lang == "go":
+            if "package main" not in starter or "func main" not in starter:
+                return False
+            return True
+        if lang == "rust":
+            if "fn main" not in starter:
+                return False
+            return True
+        if lang == "csharp":
+            if not _re.search(r"\b(class|struct)\s+\w+", starter):
+                return False
+            if "Main" not in starter:
+                return False
+            return True
+        if lang in ("c", "cpp"):
+            if "int main" not in starter:
                 return False
             return True
         need = {
