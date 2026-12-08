@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -128,9 +128,19 @@
      注意：不能用 :nth-child(1)——未激活的 #p-chat 也占序位，规则永不命中。
      改由 syncMultiGrid() 打 data-span 标记，按【可见面板】顺序生效。 */
   body.multi main.three-panels > .panel[data-span="wide"] { grid-column:1 / -1; }
-  body.multi .panel { min-height:0; }
+  body.multi .panel { min-height:0; position: relative; }
+  /* 多开模式下，每栏顶部显示来源标签，避免"这是哪一栏"的困惑 */
+  body.multi main > .panel.active::before {
+    content: attr(data-panel-label);
+    display: block;
+    font-size: 11.5px; font-weight: 600; letter-spacing: .4px;
+    color: var(--acc-ink); background: var(--acc-soft);
+    border: 1px solid #d5e2fb; border-radius: 8px;
+    padding: 3px 10px; margin: -6px 0 12px;
+    width: fit-content;
+  }
   body.multi .panel.active { display:block; }
-  body.multi nav button.active { border-color:var(--acc); box-shadow:inset 0 -2px 0 var(--acc); }
+  /* 多开激活态的下划线统一由 nav button.active::after 负责（见 Bright 层） */
   /* 多开时窄列里的侧栏收窄，避免挤爆 */
   body.multi .learn-toc { width:190px; flex-basis:190px; }
   body.multi .lc-toc { width:190px; flex-basis:190px; }
@@ -260,8 +270,8 @@
   nav button.active .ico { opacity: 1; }
 
   body.multi nav button.active {
-    background: rgba(91,157,255,.09);
-    border-radius: 6px 6px 0 0;
+    background: var(--acc-soft);
+    border-radius: 8px 8px 0 0;
   }
   body.multi nav button::after { left: 8px; right: 8px; }
 
@@ -714,6 +724,561 @@
   body.multi nav button.active {
     box-shadow: none;
   }
+
+  /* ======================================================================
+     BRIGHT AI LEARNING 设计系统（覆盖层）
+     明亮、清爽、现代、专业。严禁深色大块背景与荧光色。
+     覆盖策略：不改原 CSS 结构，在末尾用同等或更高优先级的规则重写外观，
+     所有 id/class 保持不变，JS 逻辑零改动。
+     ====================================================================== */
+  :root {
+    --paper:      #ffffff;
+    --surface:    #ffffff;
+    --surface-2:  #f5f8ff;   /* 页面辅助背景 */
+    --surface-3:  #eaf1ff;   /* 浅蓝 */
+    --surface-v:  #f0ecff;   /* 浅紫 */
+    --surface-g:  #e4f7ef;   /* 浅绿 */
+    --ink:        #263247;
+    --ink-2:      #4a5568;
+    --ink-3:      #718096;
+    --line:       #e8edf5;
+    --line-2:     #dfe6f2;
+    --acc:        #5278e8;   /* 品牌主色 */
+    --acc-2:      #8066db;   /* 品牌辅助 */
+    --acc-ink:    #3d5fd6;
+    --acc-soft:   #eaf1ff;
+    --ok:         #26a879;
+    --ok-soft:    #e4f7ef;
+    --warn:       #e9a23b;
+    --warn-soft:  #fdf3e3;
+    --bad:        #e56b75;
+    --bad-soft:   #fdeef0;
+    --bg:         var(--surface-2);
+    --panel:      var(--surface);
+    --fg:         var(--ink);
+    --dim:        var(--ink-3);
+    --shadow-1:   0 1px 2px rgba(38,50,71,.04), 0 2px 8px rgba(38,50,71,.05);
+    --shadow-2:   0 2px 6px rgba(38,50,71,.05), 0 10px 28px rgba(38,50,71,.08);
+    --r-card:     16px;
+    --r-btn:      10px;
+    --ui:         "Inter","Noto Sans SC","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+    --mono:       "JetBrains Mono",Consolas,"Cascadia Mono",monospace;
+  }
+
+  body {
+    background: var(--surface-2);
+    color: var(--ink);
+    font-family: var(--ui);
+    font-size: 15px;
+    line-height: 1.7;
+    background-image: none;
+  }
+
+  /* ---- 顶栏 ---- */
+  header {
+    background: rgba(255,255,255,.92);
+    backdrop-filter: saturate(1.4) blur(8px);
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    position: sticky; top: 0; z-index: 50;
+    padding: 0 28px;
+    display: flex; align-items: center; gap: 18px;
+    min-height: 64px; flex-wrap: wrap;
+  }
+  header h1 {
+    border: none; padding: 0; margin: 0;
+    font-size: 17px; font-weight: 700; letter-spacing: .2px;
+    color: var(--ink); white-space: nowrap;
+    display: flex; align-items: center; gap: 10px;
+  }
+  header h1::before {
+    content: ""; width: 26px; height: 26px; border-radius: 8px;
+    background: linear-gradient(135deg, var(--acc) 0%, var(--acc-2) 100%);
+    box-shadow: 0 2px 8px rgba(82,120,232,.35);
+    flex: 0 0 auto;
+  }
+  header .meta { display: none; }
+  #status {
+    flex: 1 1 auto; min-width: 0; padding: 0;
+    color: var(--ink-3); font-size: 12.5px; font-family: var(--ui);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #cloud-info {
+    border: none; border-left: 1px solid var(--line);
+    color: var(--ink-3); font-size: 12px;
+    padding: 0 16px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .cloud-toggle, #multi-toggle {
+    border: 1px solid var(--line-2); background: var(--surface);
+    color: var(--ink-2); border-radius: 999px;
+    padding: 6px 14px; margin: 0 0 0 0;
+    font-size: 12.5px; font-weight: 500;
+    transition: all .15s ease;
+  }
+  .cloud-toggle:hover, #multi-toggle:hover {
+    background: var(--surface-3); border-color: #c9d8f7;
+  }
+  .cloud-toggle.on, #multi-toggle.on {
+    background: var(--acc-soft); border-color: #b9ccf5; color: var(--acc-ink);
+  }
+  .cloud-toggle input, #multi-toggle input { accent-color: var(--acc); }
+
+  /* ---- 导航：改为顶部胶囊标签 ---- */
+  nav {
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    padding: 0 20px; gap: 6px;
+    display: flex; overflow-x: auto; scrollbar-width: none;
+  }
+  nav::-webkit-scrollbar { display: none; }
+  nav button {
+    position: relative; border: none; background: none;
+    color: var(--ink-3); font-size: 14px; font-weight: 500;
+    padding: 14px 16px 12px; border-radius: 0;
+    display: inline-flex; align-items: center; gap: 7px;
+    white-space: nowrap; flex: 0 0 auto;
+    transition: color .15s ease;
+  }
+  nav button::after {
+    content: ""; position: absolute; left: 14px; right: 14px; bottom: 0;
+    height: 2.5px; border-radius: 3px 3px 0 0;
+    background: transparent; transition: background .15s ease;
+  }
+  nav button:hover { color: var(--ink); background: none; }
+  nav button.active { color: var(--acc-ink); }
+  nav button.active::after { background: var(--acc); }
+  nav button .idx { display: none; }
+  nav button .ico { font-size: 14px; opacity: .9; }
+  nav button[data-p="home"] .ico { color: var(--acc); }
+  body.multi nav button.active { background: none; border-radius: 0; }
+
+  main { max-width: 1240px; padding: 26px 28px 64px; }
+  main.single-panel { max-width: 1240px; }
+
+  /* ---- 面板：白卡 ---- */
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-card);
+    box-shadow: var(--shadow-1);
+    padding: 24px 26px;
+  }
+  .panel.active { animation: none; }
+
+  /* ---- 按钮 ---- */
+  button.go {
+    background: linear-gradient(135deg, var(--acc) 0%, var(--acc-2) 100%);
+    border: none; color: #fff; font-weight: 600; font-size: 13.5px;
+    padding: 9px 18px; border-radius: var(--r-btn);
+    box-shadow: 0 2px 8px rgba(82,120,232,.30);
+    transition: transform .08s ease, box-shadow .15s ease, filter .15s ease;
+  }
+  button.go:hover { filter: brightness(1.06); box-shadow: 0 4px 14px rgba(82,120,232,.38); }
+  button.go:active { transform: translateY(1px); box-shadow: 0 1px 4px rgba(82,120,232,.3); }
+  button.go:disabled { filter: grayscale(.4); opacity: .55; box-shadow: none; }
+  button.go[style*="2a3450"] {
+    background: var(--surface) !important; border: 1px solid var(--line-2) !important;
+    color: var(--ink-2) !important; box-shadow: none; font-weight: 500;
+  }
+  button.go[style*="2a3450"]:hover {
+    background: var(--surface-3) !important; border-color: #c9d8f7 !important; color: var(--acc-ink) !important;
+  }
+  #split-btn {
+    background: var(--surface) !important;
+    border: 1px solid var(--line-2) !important;
+    color: var(--ink-2) !important;
+  }
+  #split-btn.on {
+    background: var(--ok) !important; border-color: var(--ok) !important; color: #fff !important;
+  }
+
+  /* ---- 输入控件 ---- */
+  input, select, textarea {
+    background: var(--surface); border: 1px solid var(--line-2);
+    color: var(--ink); border-radius: var(--r-btn);
+    padding: 9px 13px; font-size: 14px; font-family: var(--ui);
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none; border-color: var(--acc);
+    box-shadow: 0 0 0 3px rgba(82,120,232,.14);
+  }
+  input::placeholder, textarea::placeholder { color: #a3aec2; }
+
+  /* ---- 状态文字 ---- */
+  .stat { color: var(--ink-3); font-size: 13px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  .pill {
+    background: var(--surface-3); border: 1px solid #d5e2fb;
+    color: var(--acc-ink); border-radius: 999px;
+  }
+  .pill:hover { background: #dfe9ff; border-color: #b9ccf5; color: var(--acc-ink); }
+
+  /* ---- 代码/结果块：保留暗色（代码可读性），但圆角边框统一 ---- */
+  pre.result, #chatlog, .lc-toc, .learn-toc, .job, .wb-hint {
+    border-radius: 12px;
+  }
+  pre.result {
+    background: #1b2333; border: 1px solid #2a3450;
+    color: #dbe4f5; font-family: var(--mono); font-size: 12.8px;
+  }
+  #chatlog {
+    background: var(--surface); border: 1px solid var(--line);
+    box-shadow: var(--shadow-1);
+  }
+  .me { color: var(--acc-ink); font-weight: 600; }
+  .bot { color: var(--ink-2); }
+  .job {
+    background: var(--surface); border: 1px solid var(--line);
+    box-shadow: var(--shadow-1);
+  }
+  .job summary::before { color: var(--ink-3); }
+
+  /* ---- 侧栏（课程/讲解目录）---- */
+  .learn-toc, .lc-toc {
+    background: var(--surface); border: 1px solid var(--line);
+    box-shadow: var(--shadow-1);
+  }
+  .learn-toc-head b, .lc-toc-head b { color: var(--ink); }
+  .learn-toc-item { color: var(--ink-2); border-left-color: transparent; }
+  .learn-toc-item:hover { background: var(--surface-3); border-left-color: #b9ccf5; }
+  .learn-toc-item.active { background: var(--acc-soft); border-left-color: var(--acc); color: var(--acc-ink); }
+  .learn-toc-progress { color: var(--ink-3); }
+  .learn-toc-progress .bar { background: var(--line); box-shadow: none; }
+  .learn-toc-progress .bar > i { background: linear-gradient(90deg, var(--acc), var(--acc-2)); }
+  .lc-toc-item { color: var(--ink-2); }
+  .lc-toc-item:hover { background: var(--surface-3); }
+
+  /* ---- 双栏工作台 ---- */
+  .wb-resizer { background: var(--line); }
+  .wb-resizer:hover, .wb-resizer.dragging { background: #b9ccf5; }
+  .wb-col-head { color: var(--ink-3); }
+  .wb-hint {
+    background: var(--surface-3); border: 1px dashed #c9d8f7; color: var(--ink-3);
+  }
+
+  /* ---- 表格 ---- */
+  th { color: var(--ink-3); border-bottom: 1px solid var(--line-2); }
+  td { border-bottom: 1px solid var(--line); color: var(--ink-2); }
+  tr:hover td { background: var(--surface-2); }
+
+  /* ---- 阶段/练习组 ---- */
+  .learn-stage > summary { color: var(--ink-2); }
+  .learn-stage > summary:hover { background: var(--surface-3); color: var(--acc-ink); }
+  .prac-group-head { color: var(--ink-2); border-bottom-color: var(--line); }
+  .prac-prog { background: var(--line); }
+  .prac-prog > i { background: linear-gradient(90deg, var(--ok), #4cc494); }
+
+  /* ---- 控制条 ---- */
+  #p-learn > .row, #p-train > .row, #p-wf > .row, #p-kb > .row {
+    background: var(--surface-2); border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  #p-train > .row > label.stat { color: var(--ink-2); }
+  #p-kb > .row > input { background: var(--surface); border-color: var(--line-2); }
+
+  /* ---- 页签切换 ---- */
+  @keyframes panelIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .panel.active { animation: panelIn .18s ease-out both; }
+  @media (prefers-reduced-motion: reduce) { .panel.active { animation: none; } }
+
+  /* ======================================================================
+     首页 Dashboard（真实数据：/api/history /api/practices /api/path）
+     ====================================================================== */
+  .hero {
+    display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr);
+    gap: 28px; align-items: stretch;
+    padding: 8px 4px 4px;
+  }
+  .hero-copy { display: flex; flex-direction: column; justify-content: center; gap: 14px; }
+  .hero-eyebrow {
+    display: inline-flex; align-items: center; gap: 8px; align-self: flex-start;
+    background: var(--surface-v); color: var(--acc-2);
+    border: 1px solid #e0d7fb; border-radius: 999px;
+    font-size: 12.5px; font-weight: 600; padding: 5px 14px;
+  }
+  .hero-title {
+    font-size: clamp(26px, 3.2vw, 38px); font-weight: 800;
+    line-height: 1.28; letter-spacing: -.3px; color: var(--ink); margin: 0;
+  }
+  .hero-title em {
+    font-style: normal;
+    background: linear-gradient(120deg, var(--acc), var(--acc-2));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero-sub { color: var(--ink-3); font-size: 15.5px; line-height: 1.8; margin: 0; max-width: 46ch; }
+  .hero-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; }
+  .hero-actions .go { padding: 11px 26px; font-size: 14.5px; }
+  .hero-actions .ghost {
+    background: var(--surface); border: 1px solid var(--line-2);
+    color: var(--ink-2); box-shadow: none; font-weight: 600;
+    padding: 11px 22px; font-size: 14.5px; border-radius: var(--r-btn);
+    cursor: pointer; transition: all .15s ease;
+  }
+  .hero-actions .ghost:hover { border-color: #b9ccf5; color: var(--acc-ink); background: var(--surface-3); }
+
+  /* 右侧示意卡：AI 对话 + 进度，纯展示 */
+  .hero-visual { position: relative; min-height: 300px; }
+  .hv-chat {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--r-card); box-shadow: var(--shadow-2);
+    padding: 18px 20px; height: 100%;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .hv-chat-head {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px; font-weight: 600; color: var(--ink-3);
+    padding-bottom: 10px; border-bottom: 1px solid var(--line);
+  }
+  .hv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .hv-msg { border-radius: 12px; padding: 10px 14px; font-size: 13px; line-height: 1.6; max-width: 88%; }
+  .hv-msg.q { align-self: flex-end; background: var(--acc-soft); color: var(--acc-ink); border: 1px solid #d5e2fb; }
+  .hv-msg.a { align-self: flex-start; background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--line); }
+  .hv-msg.a code {
+    display: block; margin-top: 6px; background: #1b2333; color: #9fd3ff;
+    border-radius: 8px; padding: 8px 12px; font-family: var(--mono); font-size: 12px;
+  }
+  .hv-prog {
+    margin-top: auto; display: flex; align-items: center; gap: 10px;
+    background: var(--surface-g); border: 1px solid #c9ead9; border-radius: 10px;
+    padding: 8px 12px; font-size: 12.5px; color: #1d7a58;
+  }
+  .hv-prog .bar { flex: 1; height: 6px; background: #d2efe1; border-radius: 4px; overflow: hidden; }
+  .hv-prog .bar > i { display: block; height: 100%; background: var(--ok); border-radius: 4px; }
+
+  /* 数据概览 */
+  .sec-title {
+    display: flex; align-items: baseline; gap: 10px;
+    font-size: 16.5px; font-weight: 700; color: var(--ink);
+    margin: 30px 0 14px;
+  }
+  .sec-title small { font-size: 12.5px; font-weight: 400; color: var(--ink-3); }
+  .stat-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px;
+  }
+  .stat-card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--r-card); box-shadow: var(--shadow-1);
+    padding: 16px 18px; display: flex; flex-direction: column; gap: 4px;
+    transition: box-shadow .15s ease, transform .15s ease;
+  }
+  .stat-card:hover { box-shadow: var(--shadow-2); transform: translateY(-1px); }
+  .stat-card .k { font-size: 12.5px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; }
+  .stat-card .v { font-size: 24px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .stat-card .d { font-size: 12px; color: var(--ink-3); }
+  .stat-card .ic { width: 30px; height: 30px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; margin-bottom: 2px; }
+  .stat-card .ic.b { background: var(--acc-soft); }
+  .stat-card .ic.p { background: var(--surface-v); }
+  .stat-card .ic.g { background: var(--surface-g); }
+  .stat-card .ic.y { background: var(--warn-soft); }
+
+  /* 继续学习卡片 */
+  .cont-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .cont-card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--r-card); box-shadow: var(--shadow-1);
+    padding: 16px 18px; display: flex; flex-direction: column; gap: 8px;
+    cursor: pointer; transition: box-shadow .15s ease, transform .15s ease, border-color .15s ease;
+  }
+  .cont-card:hover { box-shadow: var(--shadow-2); transform: translateY(-2px); border-color: #c9d8f7; }
+  .cont-card .tag {
+    align-self: flex-start; font-size: 11.5px; font-weight: 600;
+    background: var(--surface-3); color: var(--acc-ink);
+    border-radius: 999px; padding: 2px 10px;
+  }
+  .cont-card .nm { font-size: 15px; font-weight: 700; color: var(--ink); }
+  .cont-card .mt { font-size: 12px; color: var(--ink-3); }
+  .cont-card .go2 {
+    margin-top: 4px; align-self: flex-start; font-size: 12.5px; font-weight: 600;
+    color: var(--acc-ink); background: none; border: none; cursor: pointer; padding: 0;
+  }
+  .cont-card .go2:hover { text-decoration: underline; }
+
+  /* 技术方向推荐 */
+  .topic-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  .topic-card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--r-card); box-shadow: var(--shadow-1);
+    padding: 18px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 6px;
+    transition: box-shadow .15s ease, transform .15s ease, border-color .15s ease;
+  }
+  .topic-card:hover { box-shadow: var(--shadow-2); transform: translateY(-2px); }
+  .topic-card .em { font-size: 22px; line-height: 1; }
+  .topic-card .nm { font-size: 14.5px; font-weight: 700; color: var(--ink); }
+  .topic-card .ds { font-size: 12.5px; color: var(--ink-3); line-height: 1.55; }
+  .topic-card.t1:hover { border-color: #b9ccf5; } .topic-card.t2:hover { border-color: #e0d7fb; }
+  .topic-card.t3:hover { border-color: #c9ead9; } .topic-card.t4:hover { border-color: #f5e2c4; }
+
+  /* AI 入口横幅 */
+  .ai-banner {
+    margin-top: 30px;
+    background: linear-gradient(120deg, var(--acc-soft) 0%, var(--surface-v) 100%);
+    border: 1px solid #dfe6fb; border-radius: var(--r-card);
+    padding: 26px 30px; display: flex; align-items: center; gap: 26px; flex-wrap: wrap;
+  }
+  .ai-banner .txt { flex: 1 1 320px; min-width: 0; }
+  .ai-banner h3 { margin: 0 0 6px; font-size: 19px; font-weight: 800; color: var(--ink); }
+  .ai-banner p { margin: 0; color: var(--ink-2); font-size: 13.5px; }
+  .ai-banner .acts { display: flex; gap: 10px; flex-wrap: wrap; }
+  .ai-chip {
+    background: var(--surface); border: 1px solid var(--line-2);
+    border-radius: 999px; padding: 8px 16px; font-size: 13px; font-weight: 500;
+    color: var(--ink-2); cursor: pointer; transition: all .15s ease; font-family: var(--ui);
+  }
+  .ai-chip:hover { border-color: #b9ccf5; color: var(--acc-ink); background: #fff; transform: translateY(-1px); box-shadow: var(--shadow-1); }
+
+  /* AI 助手欢迎页 */
+  .chat-welcome {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    height: 100%; gap: 20px; text-align: center; color: var(--ink-3); padding: 26px 16px;
+  }
+  .chat-welcome .lead { font-size: 16px; color: var(--ink-2); font-weight: 600; }
+  .chat-welcome .lead b { color: var(--acc-ink); }
+  .quick-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 10px; width: min(100%, 900px);
+  }
+  .quick-card {
+    text-align: left; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 12px; padding: 13px 15px; cursor: pointer;
+    color: var(--ink-2); font-size: 13px; line-height: 1.55;
+    transition: border-color .15s ease, background .15s ease, box-shadow .15s ease;
+    font-family: var(--ui); box-shadow: var(--shadow-1);
+  }
+  .quick-card:hover { border-color: #b9ccf5; background: var(--surface-3); color: var(--acc-ink); box-shadow: var(--shadow-2); }
+  .quick-card .k { display: block; font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); letter-spacing: .6px; margin-bottom: 3px; }
+  .quick-card:hover .k { color: var(--acc); }
+
+  /* 空状态 */
+  .empty-hint {
+    text-align: center; padding: 30px 20px; color: var(--ink-3);
+    background: var(--surface-2); border: 1px dashed var(--line-2); border-radius: 12px;
+    font-size: 13.5px; line-height: 1.8;
+  }
+  .empty-hint b { color: var(--ink-2); }
+
+  /* 响应式 */
+  @media (max-width: 1024px) {
+    .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .topic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cont-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 768px) {
+    .hero { grid-template-columns: 1fr; }
+    .hero-visual { min-height: 0; }
+    main { padding: 18px 16px 48px; }
+    header { padding: 10px 16px; }
+    #cloud-info { display: none; }
+  }
+  @media (max-width: 560px) {
+    .stat-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+    .topic-grid, .cont-grid { grid-template-columns: 1fr; }
+    .quick-grid { grid-template-columns: 1fr; }
+  }
+
+  /* AI 助手输入区 */
+  .chat-input-row { align-items: center; gap: 10px; }
+  .chat-input-row #chat-in { flex: 1 1 auto; padding: 12px 16px; font-size: 14.5px; }
+  #p-chat .panel { padding: 0; border: none; background: transparent; box-shadow: none; }
+
+  /* ======================================================================
+     阶段4-6 视觉修正
+     ====================================================================== */
+
+  /* 1. 快捷卡片：等宽五列，超窄屏折行；整体居中不偏左 */
+  .quick-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    width: min(100%, 1080px);
+    justify-items: stretch;
+  }
+  @media (max-width: 1200px) { .quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 760px)  { .quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 480px)  { .quick-grid { grid-template-columns: 1fr; } }
+
+  /* 2. 对话区：欢迎态时垂直居中且占满，消息态时正常滚动 */
+  #chatlog { height: min(66vh, 620px); min-height: 380px; }
+  .chat-welcome { padding: 40px 20px; gap: 26px; }
+  .chat-welcome .lead { font-size: 17px; }
+
+  /* 3. 学习页工具条：按钮换行时行间距更舒适，分组感更强 */
+  #p-learn > .row { row-gap: 10px; }
+  #p-learn > .row > button.go { padding: 8px 15px; }
+
+  /* 4. 首页 Hero 右侧示意卡在窄屏时不撑破 */
+  .hero-visual { min-width: 0; }
+  .hv-msg { max-width: 92%; }
+
+  /* 5. 顶栏在窄屏时状态文字可换行不溢出 */
+  @media (max-width: 900px) {
+    #status { white-space: normal; font-size: 11.5px; }
+    header { min-height: 56px; }
+  }
+
+  /* ======================================================================
+     阶段4-8 移动端截断修复
+     ====================================================================== */
+
+  /* Hero 副标题：窄屏下取消 ch 限制，随容器收缩 */
+  @media (max-width: 768px) {
+    .hero-sub { max-width: 100%; }
+    .hero-title { font-size: clamp(24px, 7vw, 32px); }
+  }
+
+  /* 对话气泡：允许长单词/代码换行，不撑破容器 */
+  .hv-msg { overflow-wrap: anywhere; word-break: break-word; }
+  .hv-msg code {
+    overflow-wrap: anywhere; word-break: break-all;
+    white-space: pre-wrap;
+  }
+
+  /* Hero 整体在窄屏下不溢出 */
+  .hero { overflow: hidden; }
+  .hero-copy { min-width: 0; }
+  .hero-visual { min-width: 0; }
+
+  /* 顶栏状态行：窄屏下允许多行，不裁切 */
+  @media (max-width: 768px) {
+    header .meta, #status { white-space: normal; overflow: visible; }
+  }
+
+  /* ======================================================================
+     阶段4-9 移动端导航可用性
+     ====================================================================== */
+
+  /* 导航容器：移动端确保可横向滑动，并在右侧加渐隐暗示"还有更多" */
+  @media (max-width: 768px) {
+    nav {
+      -webkit-overflow-scrolling: touch;
+      scroll-snap-type: x proximity;
+      position: relative;
+    }
+    nav::after {
+      content: "";
+      position: absolute; top: 0; right: 0; bottom: 0; width: 28px;
+      background: linear-gradient(90deg, transparent, var(--surface));
+      pointer-events: none;
+      opacity: 1; transition: opacity .2s ease;
+    }
+    nav.scrolled-end::after { opacity: 0; }
+    nav button { scroll-snap-align: start; }
+  }
+
+  /* 顶栏：窄屏下隐藏冗长的模型列表，只留品牌与开关 */
+  @media (max-width: 768px) {
+    #status { display: none; }
+    #cloud-info { display: none; }
+    header { min-height: 52px; padding: 8px 14px; gap: 10px; }
+    header h1 { font-size: 15px; }
+    .cloud-toggle, #multi-toggle { padding: 5px 10px; font-size: 12px; }
+  }
+
+  /* Hero 在窄屏下按钮全宽，便于点按 */
+  @media (max-width: 480px) {
+    .hero-actions { flex-direction: column; align-items: stretch; }
+    .hero-actions .go, .hero-actions .ghost { width: 100%; text-align: center; justify-content: center; }
+  }
 </style>
 </head>
 <body>
@@ -729,44 +1294,106 @@
   <span class="meta" id="cloud-info"></span>
 </header>
 <nav>
-  <button data-p="chat" class="active"><span class="idx">01</span><span class="ico">&#9993;</span>对话</button>
+  <button data-p="home" class="active"><span class="idx">00</span><span class="ico">&#8962;</span>首页</button>
+  <button data-p="chat"><span class="idx">01</span><span class="ico">&#9993;</span>AI 助手</button>
   <button data-p="wf"><span class="idx">02</span><span class="ico">&#9881;</span>任务工作流</button>
-  <button data-p="learn"><span class="idx">03</span><span class="ico">&#128218;</span>语言学习</button>
-  <button data-p="lc"><span class="idx">04</span><span class="ico">&#9000;</span>力扣刷题</button>
+  <button data-p="learn"><span class="idx">03</span><span class="ico">&#128218;</span>学习课程</button>
+  <button data-p="lc"><span class="idx">04</span><span class="ico">&#9000;</span>编程练习</button>
   <button data-p="kb"><span class="idx">05</span><span class="ico">&#128269;</span>知识库</button>
   <button data-p="train"><span class="idx">06</span><span class="ico">&#9889;</span>训练</button>
 </nav>
 <main>
   <!-- 对话 -->
-  <section id="p-chat" class="panel active">
+
+  <!-- ===================== 首页 Dashboard ===================== -->
+  <section id="p-home" data-panel-label="首页" class="panel active">
+
+    <!-- Hero -->
+    <div class="hero">
+      <div class="hero-copy">
+        <span class="hero-eyebrow">&#10024; AI 编程导师 · 在线</span>
+        <h2 class="hero-title">让编程学习，<br>从此<em>更简单</em>。</h2>
+        <p class="hero-sub">你的专属 AI 编程导师 —— 从知识理解到代码实践，讲解、练习、判题、复习一气呵成，陪你一步步成长。</p>
+        <div class="hero-actions">
+          <button class="go" onclick="openPanel('learn')">&#128218; 开始学习</button>
+          <button class="ghost" onclick="openPanel('chat')">&#9993; 体验 AI 助手</button>
+        </div>
+      </div>
+      <div class="hero-visual">
+        <div class="hv-chat">
+          <div class="hv-chat-head"><span class="hv-dot"></span> AI 编程助手</div>
+          <div class="hv-msg q">为什么我的循环里 list.append() 会越来越慢？</div>
+          <div class="hv-msg a">在循环里反复拼接字符串或列表确实会拖慢速度。试试用列表推导式：<code>result = [f(x) for x in data]</code></div>
+          <div class="hv-prog">今日练习 <span class="bar"><i style="width:62%"></i></span> 62%</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 数据概览（真实数据） -->
+    <div class="sec-title">学习概览 <small>来自本地学习记录，无数据时如实显示为空</small></div>
+    <div class="stat-grid" id="home-stats">
+      <div class="stat-card"><span class="k">已学课程</span><span class="v" id="hs-courses">–</span><span class="d" id="hs-courses-d">加载中…</span></div>
+      <div class="stat-card"><span class="k">练习套数</span><span class="v" id="hs-prac">–</span><span class="d" id="hs-prac-d">加载中…</span></div>
+      <div class="stat-card"><span class="k">题目进度</span><span class="v" id="hs-done">–</span><span class="d" id="hs-done-d">加载中…</span></div>
+      <div class="stat-card"><span class="k">知识库</span><span class="v" id="hs-kb">–</span><span class="d" id="hs-kb-d">加载中…</span></div>
+    </div>
+
+    <!-- 继续学习 -->
+    <div class="sec-title">继续学习 <small>最近生成的课程内容</small></div>
+    <div id="home-cont"><div class="empty-hint">加载中…</div></div>
+
+    <!-- 技术方向 -->
+    <div class="sec-title">按方向学习 <small>点卡片直接开始该方向的课程</small></div>
+    <div class="topic-grid" id="home-topics"></div>
+
+    <!-- AI 入口 -->
+    <div class="ai-banner">
+      <div class="txt">
+        <h3>遇到问题？让 AI 陪你一起解决。</h3>
+        <p>解释代码、排查报错、讲知识点、优化写法 —— 都可以直接问，回答会沉淀进你的知识库。</p>
+      </div>
+      <div class="acts">
+        <button class="ai-chip" onclick="homeAsk('帮我解释一段代码')">&#128196; 代码解释</button>
+        <button class="ai-chip" onclick="homeAsk('帮我分析这段报错')">&#128027; Bug 排查</button>
+        <button class="ai-chip" onclick="homeAsk('教我学习 Python')">&#127793; 知识点讲解</button>
+        <button class="ai-chip" onclick="openPanel('chat')">&#9993; 立即提问</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="p-chat" data-panel-label="AI 助手" class="panel">
     <div id="chatlog">
-      <div class="chat-empty" id="chat-empty">
-        <div class="lead">想学点什么？挑一个开始，或直接在下面提问。</div>
-        <div class="chat-starters">
-          <button class="chat-starter" onclick="startChat(this.dataset.q)" data-q="解释一下 Python 的装饰器，并给一个能跑的例子">
-            <span class="k">CONCEPT</span>解释 Python 装饰器，带可运行例子
+      <div class="chat-welcome" id="chat-empty">
+        <div class="lead">你好，我是你的 <b>AI 编程助手</b>。解释代码、排查报错、讲知识点、优化写法，都可以直接问我。</div>
+        <div class="quick-grid">
+          <button class="quick-card" onclick="startChat(this.dataset.q)" data-q="帮我解释一段代码：请把这段代码逐行讲清楚，并说明设计意图">
+            <span class="k">EXPLAIN</span>帮我解释一段代码
           </button>
-          <button class="chat-starter" onclick="startChat(this.dataset.q)" data-q="用 FastAPI 写一个带增删改查的文章接口，并说明怎么测">
-            <span class="k">BUILD</span>用 FastAPI 写文章增删改查接口
+          <button class="quick-card" onclick="startChat(this.dataset.q)" data-q="帮我分析程序报错：这段代码报错了，帮我定位原因并给出修复方案">
+            <span class="k">DEBUG</span>帮我分析程序报错
           </button>
-          <button class="chat-starter" onclick="startChat(this.dataset.q)" data-q="力扣两数之和有哪些解法？复杂度分别是多少？">
-            <span class="k">ALGO</span>两数之和有几种解法，各是多少复杂度
+          <button class="quick-card" onclick="startChat(this.dataset.q)" data-q="教我学习 Python：我是初学者，请给我一条循序渐进的学习路线">
+            <span class="k">LEARN</span>教我学习 Python
           </button>
-          <button class="chat-starter" onclick="startChat(this.dataset.q)" data-q="我的 Python 程序内存一直涨，怎么定位内存泄漏？">
-            <span class="k">DEBUG</span>Python 内存一直涨，怎么定位泄漏
+          <button class="quick-card" onclick="startChat(this.dataset.q)" data-q="帮我理解数据结构：请讲讲常见数据结构的使用场景和复杂度对比">
+            <span class="k">ALGO</span>帮我理解数据结构
+          </button>
+          <button class="quick-card" onclick="startChat(this.dataset.q)" data-q="帮我优化代码：请在不改变行为的前提下优化性能与可读性">
+            <span class="k">OPTIMIZE</span>帮我优化代码
           </button>
         </div>
       </div>
     </div>
-    <div class="row">
-      <select id="chat-model" style="max-width:220px"></select>
-      <input id="chat-in" placeholder="问我编程问题…（Enter 发送）">
-      <button class="go" onclick="sendChat()">发送</button>
+    <div class="row chat-input-row">
+      <select id="chat-model" style="max-width:230px" title="选择回答所用的模型"></select>
+      <input id="chat-in" placeholder="问我任何编程问题…（Enter 发送，Shift+Enter 换行）"
+             onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendChat();}">
+      <button class="go" onclick="sendChat()" style="padding:11px 30px;">发送 ➤</button>
     </div>
   </section>
 
   <!-- 任务工作流 -->
-  <section id="p-wf" class="panel">
+  <section id="p-wf" data-panel-label="任务工作流" class="panel">
     <p class="stat">工作流：思考 → 计划 → 审查 →（不过回思考）→ 开发 → 代码审查 → 测试（含内存泄漏检测）→ 完成，最多 3 轮。</p>
     <div class="row">
       <input id="task-desc" placeholder="描述开发任务，例：用Python实现一个带LRU淘汰的缓存类并附测试">
@@ -776,7 +1403,7 @@
   </section>
 
   <!-- 学习 -->
-  <section id="p-learn" class="panel">
+  <section id="p-learn" data-panel-label="学习课程" class="panel">
     <p class="stat">强化学习闭环：📖 学习 → 🎯 练习（改代码点▶运行判题）→ 错题自动记入薄弱点 → 🧠 智能复习（针对薄弱点）→ 🔁 再练薄弱 → 全部通过后学下一课 / 进阶实战。学习即沉淀知识库。</p>
     <div class="row">
       <select id="learn-lang" style="max-width:160px" onchange="loadCourseToc()"></select>
@@ -828,7 +1455,7 @@
   </section>
 
   <!-- 力扣 -->
-  <section id="p-lc" class="panel">
+  <section id="p-lc" data-panel-label="编程练习" class="panel">
     <p class="stat">学习路径：先<b>动手写</b>解法 → <b>提交判题</b>（内置用例逐条验证+内存检测）→ 卡住看<b>讲解</b>（思路/复杂度/多解法）→ <b>AI示范</b>为参考答案。</p>
     <div class="lc-layout">
       <!-- 左侧讲解目录：已保存的本地讲解一览，点标题直接跳转查看 -->
@@ -881,7 +1508,7 @@
   </section>
 
   <!-- 知识库 -->
-  <section id="p-kb" class="panel">
+  <section id="p-kb" data-panel-label="知识库" class="panel">
     <div class="row">
       <input id="kb-q" placeholder="检索已学知识…（如：装饰器 / LRU / with 语句）">
       <button class="go" onclick="kbSearch()">检索</button>
@@ -890,7 +1517,7 @@
   </section>
 
   <!-- 训练 -->
-  <section id="p-train" class="panel">
+  <section id="p-train" data-panel-label="训练" class="panel">
     <p class="stat">训练体系：<b>数据蒸馏</b>（强模型生成教学/题解/审查语料）→ <b>知识库训练</b>（TF-IDF 索引+命中率评估）→ <b>定制本地模型</b>（ollama create learn-agent）。日常学习自动沉淀知识库。</p>
     <div class="row" style="flex-wrap:wrap;">
       <label class="stat" style="margin:0;">主题数：
@@ -928,6 +1555,13 @@ function syncMultiGrid() {
   if (isMultiMode() && n >= 3) visible[0].setAttribute('data-span', 'wide');
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  // 点「首页」= 用户想回到起点：无论当前是否多开，都退出多开独占显示首页。
+  // 其它页签保持原逻辑（单开独占 / 多开切换）。
+  if (b.dataset.p === 'home' && isMultiMode()) {
+    const cb = $('#multi-mode');
+    if (cb) cb.checked = false;
+    toggleMultiMode();           // 退出多开（写 localStorage，符合"我取消了多开"）
+  }
   const multi = isMultiMode();
   if (!multi) {
     // 单开：切换为独占显示
@@ -1055,7 +1689,19 @@ function restoreLayoutPrefs() {
   const p = new URLSearchParams(location.search);
   const urlMulti = p.get('multi');
   const urlSplit = p.get('split');
-  if (urlMulti === '1' || (urlMulti === null && localStorage.getItem('la-multi-mode') === '1')) {
+  // multi=0：明确退出多开（供外部链接/回首页使用），并清掉保存的偏好
+  if (urlMulti === '0') {
+    const cb = $('#multi-mode');
+    if (cb) cb.checked = false;
+    localStorage.setItem('la-multi-mode', '0');
+    if (document.body.classList.contains('multi')) toggleMultiMode();
+  } else if (urlMulti === '1') {
+    const cb = $('#multi-mode');
+    if (cb) { cb.checked = true; toggleMultiMode(); }
+  } else if (urlMulti === null
+             && localStorage.getItem('la-multi-mode') === '1') {
+    // 无参导航：按保存的偏好恢复多开（与刷新行为一致）。
+    // 用户想退出多开有两条明确路径：点首页按钮（SPA 内退出），或 ?multi=0。
     const cb = $('#multi-mode');
     if (cb) { cb.checked = true; toggleMultiMode(); }
   }
@@ -1090,6 +1736,8 @@ function restoreLayoutPrefs() {
 }
 
 async function init() {
+  // 首页数据最先加载：它不依赖后面的课程目录/题库，先渲染出来避免"加载中"停留过久
+  initHome();
   // 状态加载失败不得阻断页面初始化（各功能区仍可用）
   let st = null;
   try {
@@ -1172,6 +1820,144 @@ async function init() {
   loadCloud();
   refreshJobs();
   showTrainReport(); // 页面加载即显示上次训练报告，不再"自动关闭"
+}
+
+
+
+// 导航横向滚动提示：滚到最右时淡出渐隐层
+(function initNavScrollHint() {
+  const nav = document.querySelector('nav');
+  if (!nav) return;
+  const update = () => {
+    const atEnd = nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 4;
+    nav.classList.toggle('scrolled-end', atEnd);
+  };
+  nav.addEventListener('scroll', update, { passive: true });
+  window.addEventListener('resize', update);
+  setTimeout(update, 300);
+})();
+
+// ====== 首页 Dashboard：全部真实数据，无数据时如实显示 ======
+const HOME_TOPICS = [
+  { t: 't1', em: '🐍', nm: 'Python', ds: '从语法基础到工程能力，最完整的入门路径' },
+  { t: 't2', em: '⚛️', nm: 'JavaScript', ds: '语言核心、DOM 与异步编程' },
+  { t: 't1', em: '🌐', nm: '前端开发', ds: 'HTML/CSS、页面结构与交互实现' },
+  { t: 't2', em: '🧩', nm: '数据结构与算法', ds: '复杂度分析、经典题型与递归思维' },
+  { t: 't3', em: '🗄️', nm: '数据库', ds: 'SQL、索引与查询优化' },
+  { t: 't3', em: '🤖', nm: 'AI 应用开发', ds: '提示词、模型调用与应用编排' },
+  { t: 't4', em: '⚙️', nm: '任务工作流', ds: '让 AI 帮你完成完整开发任务' },
+  { t: 't4', em: '🔍', nm: '知识库', ds: '把学过的内容沉淀为可检索的知识' },
+];
+
+function renderHomeTopics() {
+  const box = document.getElementById('home-topics');
+  if (!box) return;
+  box.innerHTML = HOME_TOPICS.map(t => {
+    let act;
+    if (t.nm === '任务工作流') act = `openPanel('wf')`;
+    else if (t.nm === '知识库') act = `openPanel('kb')`;
+    else act = `homeStartTopic('${t.nm.replace(/'/g, "\\'")}')`;
+    return `<div class="topic-card ${t.t}" onclick="${act}">
+      <span class="em">${t.em}</span><span class="nm">${t.nm}</span><span class="ds">${t.ds}</span>
+    </div>`;
+  }).join('');
+}
+
+function homeStartTopic(nm) {
+  // 切到课程页并把主题填进输入框（真实交互，不造假）
+  openPanel('learn');
+  const topic = document.getElementById('learn-topic');
+  const lang = document.getElementById('learn-lang');
+  if (topic) topic.value = nm;
+  if (lang) {
+    const m = { 'Python': 'python', 'JavaScript': 'javascript', '前端开发': 'html' };
+    if (m[nm]) lang.value = m[nm];
+  }
+}
+
+function homeAsk(q) {
+  openPanel('chat');
+  const inp = document.getElementById('chat-in');
+  if (inp) { inp.value = q; inp.focus(); }
+}
+
+async function loadHomeStats() {
+  const set = (id, v, d) => {
+    const e = document.getElementById(id); if (e) e.textContent = v;
+    const f = document.getElementById(id + '-d');
+    if (f && d !== undefined) f.textContent = d;
+  };
+  // 已学课程 / 最近学习：/api/history
+  try {
+    const d = await (await fetch('/api/history')).json();
+    const items = d.items || [];
+    set('hs-courses', items.length, items.length ? '条已学教程' : '还没有学习记录');
+    if (items.length) {
+      const newest = items[0];
+      set('hs-courses-d', `最近：${(newest.name || '').slice(0, 14)} · ${newest.mtime || ''}`);
+    }
+  } catch (e) { set('hs-courses', '–', '读取失败'); }
+
+  // 练习套数 / 题目进度：/api/practices + 草稿进度
+  try {
+    const d = await (await fetch('/api/practices')).json();
+    const items = d.items || [];
+    set('hs-prac', items.length, items.length ? `套练习` : '还没有练习记录');
+    const done = items.reduce((s, i) => s + Number(i.done || 0), 0);
+    const total = items.reduce((s, i) => s + Number(i.count || 0), 0);
+    set('hs-done', total ? `${done}/${total}` : '0/0',
+        total ? `道题已通过判题` : '开始一套练习试试');
+  } catch (e) { set('hs-prac', '–', '读取失败'); }
+
+  // 知识库规模：走轻量的 /api/kb/stats（只返回文档数，不碰 ollama）。
+  // 之前用 /api/status，但那里的 ollama /api/tags 要 2 秒，首页会"加载中"很久。
+  try {
+    const d = await (await fetch('/api/kb/stats')).json();
+    const n = Number(d.kb_docs || 0);
+    set('hs-kb', n ? n : '0', n ? '篇可检索知识' : '训练后可积累知识');
+  } catch (e) { set('hs-kb', '–', '读取失败'); }
+}
+
+async function loadHomeContinue() {
+  const box = document.getElementById('home-cont');
+  if (!box) return;
+  try {
+    const d = await (await fetch('/api/history')).json();
+    const items = (d.items || []).slice(0, 3);
+    if (!items.length) {
+      box.innerHTML = `<div class="empty-hint">还没有学习记录。<b>去「学习课程」选一个方向开始第一课</b>，学完会出现在这里。</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="cont-grid">` + items.map(i => `
+      <div class="cont-card" onclick="homeOpenHistory('${esc(i.file)}')">
+        <span class="tag">${esc(i.lang || '')} · ${esc(i.stage || '')}</span>
+        <span class="nm">${esc(i.name || '')}</span>
+        <span class="mt">最近学习 ${esc(i.mtime || '')}</span>
+        <button class="go2">继续学习 →</button>
+      </div>`).join('') + `</div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="empty-hint">学习记录读取失败，请稍后重试。</div>`;
+  }
+}
+
+async function homeOpenHistory(file) {
+  openPanel('learn');
+  // 复用既有的历史打开逻辑（showHistory 支持按文件展开）
+  if (typeof showHistory === 'function') {
+    try { await showHistory(); } catch (e) {}
+  }
+  const view = document.getElementById('learn-history');
+  if (view) {
+    view.style.display = '';
+    const t = view.querySelector('h4, b, .stat');
+    if (t) t.textContent = '已学内容';
+  }
+}
+
+function initHome() {
+  renderHomeTopics();
+  loadHomeStats();
+  loadHomeContinue();
 }
 
 // ====== 云端优先开关 + 模型池 ======
@@ -2030,7 +2816,7 @@ async function sendChat() {
   } catch (e) { $('#tmp').textContent = '请求失败: ' + e; }
   $('#chatlog').scrollTop = $('#chatlog').scrollHeight;
 }
-$('#chat-in').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
+
 
 async function kbSearch() {
   const q = $('#kb-q').value.trim(); if (!q) return;

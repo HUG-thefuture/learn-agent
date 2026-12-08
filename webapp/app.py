@@ -127,38 +127,72 @@ def index():
     return render_template("index.html")
 
 
+# /api/status 会被页面多处调用（页头状态栏、首页数据卡等），而其中的
+# ollama /api/tags 调用实测要 2 秒左右。给整个响应加一个短 TTL 缓存：
+# 3 秒内的重复请求直接返回上次结果，避免每次进页面都卡 2 秒。
+# TTL 取 3 秒：足够覆盖"一次页面加载里的多次调用"，又不至于让
+# "代码已更新→重启"这类提示延迟太久。
+_STATUS_CACHE = {"ts": 0.0, "data": None}
+_STATUS_TTL = 3.0
+_STATUS_LOCK = threading.Lock()   # 防止并发请求同时未命中、各自去等 2 秒的 ollama
+
+
 @app.get("/api/status")
 def status():
-    try:
-        models = [m["name"] for m in requests.get(
-            cfg()["local_model"]["base_url"] + "/api/tags", timeout=3).json()["models"]]
-    except Exception:
-        models = []
-    train_report = {}
-    tr = data_dir() / "train_report.json"
-    if tr.exists():
-        import json
+    import time as _time
+    now = _time.time()
+    if _STATUS_CACHE["data"] is not None and now - _STATUS_CACHE["ts"] < _STATUS_TTL:
+        return jsonify(_STATUS_CACHE["data"])
+    # 同一时刻只放一个请求去真正计算，其余等待结果（缓存击穿保护）。
+    # 注意：计算必须整体在锁内 —— 之前只把"检查"放进锁里，计算留在锁外，
+    # 结果并发请求仍然各自去等 2 秒的 ollama，锁形同虚设。
+    with _STATUS_LOCK:
+        now = _time.time()
+        if _STATUS_CACHE["data"] is not None and now - _STATUS_CACHE["ts"] < _STATUS_TTL:
+            return jsonify(_STATUS_CACHE["data"])
         try:
-            train_report = json.loads(tr.read_text(encoding="utf-8"))
+            models = [m["name"] for m in requests.get(
+                cfg()["local_model"]["base_url"] + "/api/tags", timeout=3).json()["models"]]
+        except Exception:
+            models = []
+        train_report = {}
+        tr = data_dir() / "train_report.json"
+        if tr.exists():
+            import json
+            try:
+                train_report = json.loads(tr.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        # 代码版本：显示正在跑的 build；磁盘代码已变则提示"重启后生效"
+        build, build_stale = "?", False
+        try:
+            from core.version import fingerprint
+            from core.runtime import read_state
+            fp = fingerprint()
+            st = read_state() or {}
+            build = st.get("build") or fp["build"]
+            build_stale = bool(st.get("build")) and st["build"] != fp["build"]
         except Exception:
             pass
-    # 代码版本：显示正在跑的 build；磁盘代码已变则提示"重启后生效"
-    build, build_stale = "?", False
-    try:
-        from core.version import fingerprint
-        from core.runtime import read_state
-        fp = fingerprint()
-        st = read_state() or {}
-        build = st.get("build") or fp["build"]
-        build_stale = bool(st.get("build")) and st["build"] != fp["build"]
-    except Exception:
-        pass
-    return jsonify(ollama=models, kb_docs=len(kb().docs),
-                   curriculum={k: len(_flatten(v)) for k, v in CURRICULUM.items()},
-                   languages_total=len(LearningModule().languages()),
-                   train_report=train_report,
-                   external_enabled=external_enabled(),
-                   build=build, build_stale=build_stale)
+        payload = dict(ollama=models, kb_docs=len(kb().docs),
+                       curriculum={k: len(_flatten(v)) for k, v in CURRICULUM.items()},
+                       languages_total=len(LearningModule().languages()),
+                       train_report=train_report,
+                       external_enabled=external_enabled(),
+                       build=build, build_stale=build_stale)
+        _STATUS_CACHE["ts"] = _time.time()
+        _STATUS_CACHE["data"] = payload
+    return jsonify(payload)
+
+
+@app.get("/api/kb/stats")
+def api_kb_stats():
+    """知识库规模（轻量）：只返回文档数，不碰 ollama。
+
+    首页数据卡只需要这个数字。/api/status 里的 ollama /api/tags 实测要 2 秒，
+    首页若等它，知识库卡就要"加载中"两秒。这个接口 0.1 秒内返回。
+    """
+    return jsonify(kb_docs=len(kb().docs))
 
 
 @app.get("/api/courses")
