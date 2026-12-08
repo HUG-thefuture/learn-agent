@@ -435,12 +435,19 @@ _CSHARP_PROJ = """<Project Sdk=\"Microsoft.NET.Sdk\">
 """
 
 
-def _wrap_csharp(code: str, workdir, timeout: int) -> dict:
+# C# 单独给更长超时：dotnet run 首次要还原 NuGet 依赖并编译，
+# CI 干净环境实测远超全局 testing.timeout（12 秒），本机有缓存才快。
+# 用 180 秒兜住首次还原；之后有缓存会快很多。
+_CSHARP_TIMEOUT = 180
+
+
+def _wrap_csharp(code: str, workdir, timeout: int = None) -> dict:
     """C#：写 Program.cs + 最小 csproj，用 dotnet run 执行。
 
-    注意：dotnet run 首次会还原依赖，比其它语言慢（实测约 4 秒）。
+    注意：首次执行会还原依赖，可能耗时数十秒；超时上限见 _CSHARP_TIMEOUT。
     源码若未显式 using System，靠 ImplicitUsings 补上（模板已开启）。
     """
+    timeout = timeout or _CSHARP_TIMEOUT
     (workdir / "Program.cs").write_text(code, encoding="utf-8")
     (workdir / "app.csproj").write_text(_CSHARP_PROJ, encoding="utf-8")
     env = dict(os.environ)
@@ -590,7 +597,9 @@ def run_code(code: str, lang: str = "python", timeout: int = None) -> dict:
         if lang == "shell":
             return _wrap_shell(code, wd, timeout)
         if lang == "csharp":
-            return _wrap_csharp(code, wd, timeout)
+            # 不传全局 timeout：C# 有自己的（更长的）超时，
+            # 因为首次 dotnet run 要还原依赖，全局 12 秒在 CI 上必然超时
+            return _wrap_csharp(code, wd)
         if lang == "go":
             return _wrap_go(code, wd, timeout)
         if lang == "rust":
