@@ -23,10 +23,23 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Set up Node (fixed version)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install pytest
+        run: pip install pytest
       - name: Run unit tests
-        # 集成测试自动跳过：Ollama 未运行 / MySQL 不可用时相关用例自行 skip
-        run: python -m unittest discover tests -v
+        # 集成测试自动跳过：Ollama 未运行 / MySQL 不可用 / 语言工具链缺失时
+        # 相关用例自行 skip。用 pytest 而非 unittest：与本地验证方式一致，
+        # 减少"本地过了 CI 没过"的排查成本（两者的测试发现范围已实测一致）。
+        run: python -m pytest tests/ -q
       - name: Frontend render regression (Node)
+        # 4 个回归脚本全部执行。之前只跑 2 个，layout_multi_check 与
+        # tab_key_check 在 CI 上从未跑过 —— 它们守护的多开布局与 Tab
+        # 缩进（v2.3.1 / v2.4.0 修过的地方）等于没有防护网。
         run: |
           node tests/lab_check.js
           node tests/explain_render_check.js
+          node tests/layout_multi_check.js
+          node tests/tab_key_check.js
