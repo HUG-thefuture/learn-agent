@@ -1821,6 +1821,125 @@ class TestMultiLangExecution(unittest.TestCase):
         self.assertTrue(d.get("ok"), f"C# via API 失败: {err}")
         self.assertIn("API-CS", d.get("output") or "")
 
+    # ---- 工具链实测发现的修复 ----
+    def test_exe_resolves_cmd_wrapper_on_windows(self):
+        """Windows 上 npm 全局工具只有 .cmd 包装器，裸名会让 subprocess 报错。
+
+        实测：shutil.which('ts-node') 有值（靠 PATHEXT），但
+        subprocess.run(['ts-node', ...]) 抛 FileNotFoundError [WinError 2]。
+        _exe() 必须把它解析成真实路径。
+        """
+        from core.codecheck import _exe
+        import os
+        from pathlib import Path as _P
+        if os.name != "nt":
+            self.skipTest("仅 Windows 相关")
+        # 用一个已知存在的 npm 全局工具验证（不存在时返回 None 也合法）
+        r = _exe("ts-node") or _exe("node") or _exe("npm")
+        # 这里不强求某个工具存在，只验证：返回的路径（若有）必须真实存在
+        if r is not None:
+            self.assertTrue(_P(r).exists(), f"_exe 返回了不存在的路径: {r}")
+
+    def test_rust_prefers_gnu_target(self):
+        """Rust 应优先用 GNU 目标：复用已装的 MinGW 做链接器。
+
+        msvc 目标需要 link.exe（Visual Studio Build Tools，数 GB），
+        而本项目为 C/C++ 已装 MinGW-w64，rustc 可直接拿它链接。
+        """
+        from core.codecheck import _rust_target
+        import shutil, subprocess
+        if not shutil.which("rustc"):
+            self.skipTest("本机无 rustc")
+        tgt = _rust_target()
+        if tgt is None:
+            # 没装 GNU 目标时也合法（会回退 msvc），但要有明确提示路径
+            self.skipTest("未安装 GNU 目标（会回退 msvc）")
+        self.assertIn("gnu", tgt, "GNU 目标名应含 gnu")
+
+    def test_rust_missing_linker_gives_actionable_hint(self):
+        """msvc 目标缺 link.exe 时，错误信息要给出可操作的解决建议。"""
+        import inspect
+        from core import codecheck
+        src = inspect.getsource(codecheck._wrap_rust)
+        self.assertIn("link.exe", src,
+                      "应识别 link.exe 缺失并给出指引")
+        self.assertIn("windows-gnu", src,
+                      "应提示安装 GNU 目标作为更省事的方案")
+
+    def test_go_has_own_timeout(self):
+        """Go 首次 go run 要建构建缓存（实测 8~13 秒），需独立超时。"""
+        from core import codecheck
+        self.assertTrue(hasattr(codecheck, "_GO_TIMEOUT"),
+                        "Go 应有专属超时常量")
+        self.assertGreater(codecheck._GO_TIMEOUT, 12,
+                           "Go 超时须大于全局 12 秒（首次建缓存慢）")
+
+    def test_csharp_has_own_timeout(self):
+        """C# 首次 dotnet run 要还原 NuGet 依赖，需独立超时。"""
+        from core import codecheck
+        self.assertTrue(hasattr(codecheck, "_CSHARP_TIMEOUT"))
+        self.assertGreater(codecheck._CSHARP_TIMEOUT, 12)
+
+    def test_typescript_uses_tsc_pipeline(self):
+        """TypeScript 应走 tsc 编译 + node 运行，而非依赖 ts-node。
+
+        实测 Node v24 + ts-node 10.9.2 组合下 ts-node 内部 ts.sys 为
+        undefined（configuration.js:91），属版本兼容问题，不能依赖。
+        """
+        import inspect
+        from core import codecheck
+        src = inspect.getsource(codecheck._wrap_node)
+        self.assertIn("tsc", src, "应使用 tsc 编译")
+        self.assertIn("--outDir", src, "tsc 应输出到临时目录")
+
+    def test_typescript_runs_when_toolchain_present(self):
+        """装了 typescript 后，TypeScript 应真能跑（端到端）。"""
+        from core.codecheck import run_code, available_langs
+        if not available_langs()["typescript"]["available"]:
+            self.skipTest("本机无 TypeScript 工具链")
+        code = ('const sum = (n: number): number => {\n'
+                '  let t = 0;\n'
+                '  for (let i = 1; i <= n; i++) t += i;\n'
+                '  return t;\n'
+                '};\n'
+                'console.log("TS-E2E", sum(10));')
+        r = run_code(code, "typescript")
+        self.assertTrue(r["ok"], f"TypeScript 执行失败: {r.get('error')}")
+        self.assertIn("TS-E2E", r["output"])
+        self.assertIn("55", r["output"])
+
+    def test_new_toolchains_execute_end_to_end(self):
+        """Go/Rust/C/C++ 装了工具链后应真能编译运行（端到端）。
+
+        缺工具链时跳过 —— 这些用例的价值在于"装了就必须能跑"。
+        """
+        from core.codecheck import run_code, available_langs
+        st = available_langs()
+        cases = {
+            "go": ('package main\nimport "fmt"\nfunc main() { '
+                   'fmt.Println("GO-E2E", 6*7) }', "GO-E2E", "42"),
+            "rust": ('fn main() {\n    let s: i32 = (1..=10).sum();\n'
+                     '    println!("RUST-E2E {}", s);\n}', "RUST-E2E", "55"),
+            "c": ('#include <stdio.h>\nint main() {\n'
+                  '    printf("C-E2E %d\\n", 6*7);\n    return 0;\n}',
+                  "C-E2E", "42"),
+            "cpp": ('#include <iostream>\nint main() {\n'
+                    '    std::cout << "CPP-E2E " << 6*7 << std::endl;\n'
+                    '    return 0;\n}', "CPP-E2E", "42"),
+        }
+        ran = 0
+        for lang, (code, marker, expect) in cases.items():
+            if not st.get(lang, {}).get("available"):
+                continue
+            r = run_code(code, lang)
+            self.assertTrue(r["ok"], f"{lang} 执行失败: {r.get('error')}")
+            self.assertIn(marker, r["output"], f"{lang} 输出缺少标记")
+            self.assertIn(expect, r["output"], f"{lang} 输出缺少计算结果")
+            ran += 1
+        if ran == 0:
+            self.skipTest("本机未安装任何编译型工具链")
+
+
     # ---- Web 接口 ----
     def test_langs_endpoint(self):
         """/api/langs 要返回能力清单，供前端决定可选语言。"""

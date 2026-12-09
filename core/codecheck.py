@@ -322,20 +322,73 @@ def _wrap_java(code: str, workdir, timeout: int) -> dict:
             "error": None if r.returncode == 0 else "\n".join(err_lines)[-1500:]}
 
 
+def _exe(name: str):
+    """找可执行文件的真实路径。
+
+    Windows 上 npm 全局包只有 .cmd / .ps1 包装器，没有裸可执行文件：
+        shutil.which('ts-node') → ...\npm\ts-node.CMD
+        subprocess.run(['ts-node', ...]) → FileNotFoundError [WinError 2]
+    which 能找到是靠 PATHEXT，但 subprocess 不做这层解析。
+    所以这里显式补全扩展名，避免"装了却跑不起来"。
+    """
+    import shutil, os as _os
+    p = shutil.which(name)
+    if p:
+        return p
+    if _os.name == "nt":
+        for ext in (".cmd", ".exe", ".bat"):
+            p = shutil.which(name + ext)
+            if p:
+                return p
+    return None
+
+
 def _wrap_node(code: str, workdir, timeout: int, ts: bool = False) -> dict:
     """JavaScript / TypeScript。"""
     import shutil as _sh
     ext = ".ts" if ts else ".js"
     f = workdir / ("main" + ext)
     f.write_text(code, encoding="utf-8")
+    node = _exe("node")
+    if not node:
+        return {"ok": False, "output": "",
+                "error": missing_runtime_hint("javascript")}
+
     if ts:
-        runner = "ts-node" if _sh.which("ts-node") else ("tsx" if _sh.which("tsx") else None)
-        if not runner:
-            return {"ok": False, "output": "",
-                    "error": "运行 TypeScript 需要 ts-node：npm i -g ts-node"}
-        cmd = [runner, str(f)]
+        # 首选 tsc 编译 + node 运行。
+        # 为什么不用 ts-node：本机实测 Node v24 + ts-node 10.9.2 组合下
+        # ts-node 内部 ts.sys 为 undefined（configuration.js:91 抛
+        # "Cannot read properties of undefined"），设 NODE_PATH 也无效，
+        # 属版本兼容问题。tsc 是 typescript 包自带编译器，链路更稳。
+        tsc = _exe("tsc")
+        if tsc:
+            outdir = workdir / "tsout"
+            outdir.mkdir(exist_ok=True)
+            c = subprocess.run(
+                [tsc, str(f), "--target", "ES2020", "--module", "commonjs",
+                 "--outDir", str(outdir), "--skipLibCheck", "--esModuleInterop"],
+                capture_output=True, timeout=timeout, cwd=str(workdir))
+            if c.returncode != 0:
+                err = (c.stderr or b"").decode("utf-8", errors="replace")
+                return {"ok": False, "output": "", "error": err[-1500:]}
+            js = outdir / "main.js"
+            if not js.exists():
+                # tsc 可能按源文件名放在别处，兜底找一下
+                cands = list(outdir.rglob("*.js"))
+                if not cands:
+                    return {"ok": False, "output": "",
+                            "error": "TypeScript 编译未产出 JS"}
+                js = cands[0]
+            cmd = [node, str(js)]
+        else:
+            # 后备：ts-node / tsx
+            runner = _exe("ts-node") or _exe("tsx")
+            if not runner:
+                return {"ok": False, "output": "",
+                        "error": "运行 TypeScript 需要 typescript：npm i -g typescript"}
+            cmd = [runner, str(f)]
     else:
-        cmd = ["node", str(f)]
+        cmd = [node, str(f)]
     env = dict(os.environ)
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=timeout, env=env, cwd=str(workdir))
@@ -484,8 +537,14 @@ def _wrap_csharp(code: str, workdir, timeout: int = None) -> dict:
 
 
 # ---- Go ----
-def _wrap_go(code: str, workdir, timeout: int) -> dict:
+# 首次 go run 要初始化构建缓存（GOCACHE），实测 8~13 秒；之后约 1.4 秒。
+# 全局 testing.timeout（12 秒）对首次运行太紧，机器稍慢就误判超时。
+_GO_TIMEOUT = 120
+
+
+def _wrap_go(code: str, workdir, timeout: int = None) -> dict:
     """Go：go run main.go（自动补 package main 骨架）。"""
+    timeout = timeout or _GO_TIMEOUT
     import re as _re
     src = code
     if "package " not in src:
@@ -508,8 +567,41 @@ def _wrap_go(code: str, workdir, timeout: int) -> dict:
 
 
 # ---- Rust ----
+_RUST_GNU_TARGET = None      # 缓存探测结果，避免每次编译都查一遍
+
+
+def _rust_target():
+    """探测可用的 GNU 目标；没有则返回 None（回退默认 msvc 目标）。
+
+    为什么优先 GNU：msvc 目标需要 link.exe（Visual Studio Build Tools，
+    数 GB）。而本项目为 C/C++ 已装 MinGW-w64，rustc 可直接拿它当链接器，
+    零额外安装。实测 `rustc --target x86_64-pc-windows-gnu` 可正常产出 exe。
+    """
+    global _RUST_GNU_TARGET
+    if _RUST_GNU_TARGET is not None:
+        return _RUST_GNU_TARGET or None
+    import shutil, subprocess as _sp
+    try:
+        out = _sp.run(["rustup", "target", "list", "--installed"],
+                      capture_output=True, timeout=20)
+        installed = (out.stdout or b"").decode("utf-8", errors="replace")
+    except Exception:
+        _RUST_GNU_TARGET = ""
+        return None
+    for tgt in ("x86_64-pc-windows-gnu", "i686-pc-windows-gnu"):
+        if tgt in installed:
+            _RUST_GNU_TARGET = tgt
+            return tgt
+    _RUST_GNU_TARGET = ""
+    return None
+
+
 def _wrap_rust(code: str, workdir, timeout: int) -> dict:
-    """Rust：rustc 编译后运行（自动补 fn main 骨架）。"""
+    """Rust：rustc 编译后运行（自动补 fn main 骨架）。
+
+    优先用 GNU 目标 + MinGW 链接器；没有 GNU 目标时回退默认目标
+    （此时需要 Visual Studio Build Tools，错误信息会提示）。
+    """
     src = code
     if "fn main" not in src:
         body = "\n".join("    " + ln for ln in src.splitlines())
@@ -517,11 +609,21 @@ def _wrap_rust(code: str, workdir, timeout: int) -> dict:
     f = workdir / "main.rs"
     f.write_text(src, encoding="utf-8")
     exe = workdir / "main.exe"
+    cmd = ["rustc"]
+    tgt = _rust_target()
+    if tgt:
+        cmd += ["--target", tgt]
+    cmd += [str(f), "-o", str(exe)]
     try:
-        c = subprocess.run(["rustc", str(f), "-o", str(exe)], capture_output=True,
+        c = subprocess.run(cmd, capture_output=True,
                            timeout=timeout, cwd=str(workdir))
         if c.returncode != 0:
             err = (c.stderr or b"").decode("utf-8", errors="replace")
+            # link.exe 缺失是 msvc 目标的典型问题，给出可操作的指引
+            if "link.exe" in err or "linker" in err.lower():
+                err += ("\n\n提示：msvc 目标需要 Visual Studio Build Tools。"
+                        "更省事的做法是安装 GNU 目标（复用已装的 MinGW）：\n"
+                        "    rustup target add x86_64-pc-windows-gnu")
             return {"ok": False, "output": "", "error": err[-1500:]}
         r = subprocess.run([str(exe)], capture_output=True, timeout=timeout,
                            cwd=str(workdir))
@@ -601,7 +703,8 @@ def run_code(code: str, lang: str = "python", timeout: int = None) -> dict:
             # 因为首次 dotnet run 要还原依赖，全局 12 秒在 CI 上必然超时
             return _wrap_csharp(code, wd)
         if lang == "go":
-            return _wrap_go(code, wd, timeout)
+            # 同 C#：不传全局 timeout，Go 有自己的（首次建缓存较慢）
+            return _wrap_go(code, wd)
         if lang == "rust":
             return _wrap_rust(code, wd, timeout)
         if lang in ("c", "cpp"):
