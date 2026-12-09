@@ -567,6 +567,11 @@ def _wrap_go(code: str, workdir, timeout: int = None) -> dict:
 
 
 # ---- Rust ----
+# rustc 首次编译要初始化构建缓存，CI 干净环境实测超过全局 12 秒
+# （master 分支曾因此失败：rust 执行超时(>12s)）。与 Go/C# 同理：
+# 编译型语言的首次运行不该受解释型语言的超时约束。
+_RUST_TIMEOUT = 180
+
 _RUST_GNU_TARGET = None      # 缓存探测结果，避免每次编译都查一遍
 
 
@@ -596,12 +601,15 @@ def _rust_target():
     return None
 
 
-def _wrap_rust(code: str, workdir, timeout: int) -> dict:
+def _wrap_rust(code: str, workdir, timeout: int = None) -> dict:
     """Rust：rustc 编译后运行（自动补 fn main 骨架）。
 
     优先用 GNU 目标 + MinGW 链接器；没有 GNU 目标时回退默认目标
     （此时需要 Visual Studio Build Tools，错误信息会提示）。
+
+    超时默认走 _RUST_TIMEOUT：rustc 首次编译要建缓存，全局 12 秒不够。
     """
+    timeout = timeout or _RUST_TIMEOUT
     src = code
     if "fn main" not in src:
         body = "\n".join("    " + ln for ln in src.splitlines())
@@ -706,7 +714,8 @@ def run_code(code: str, lang: str = "python", timeout: int = None) -> dict:
             # 同 C#：不传全局 timeout，Go 有自己的（首次建缓存较慢）
             return _wrap_go(code, wd)
         if lang == "rust":
-            return _wrap_rust(code, wd, timeout)
+            # 同 Go/C#：不传全局 timeout，Rust 有自己的（首次编译较慢）
+            return _wrap_rust(code, wd)
         if lang in ("c", "cpp"):
             return _wrap_c(code, wd, timeout, cpp=(lang == "cpp"))
         return {"ok": False, "output": "", "error": f"未实现 {lang} 的执行器"}
